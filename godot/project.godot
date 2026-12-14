@@ -1,0 +1,30 @@
+; ZARQ — Godot 4 project file (Phase 1 slice)
+;
+; The balance data is NOT duplicated here: `scripts/balance.gd` loads
+; `shared/balance.json` from the repository root at runtime, so the Godot
+; build and the web prototype cannot drift apart.
+;
+; Run headless tests with:
+;   godot --headless --path godot --script res://scripts/sim_test.gd
+
+config_version=5
+
+[application]
+
+config/name="ZARQ"
+config/description="Tactical battle royale. See docs/design/ for the full design."
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.3", "Forward Plus")
+
+[autoload]
+
+Balance="*res://scripts/balance.gd"
+
+[debug]
+
+gdscript/warnings/untyped_declaration=1
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
+anti_aliasing/quality/msaa_3d=2

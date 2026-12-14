@@ -24,6 +24,8 @@ fixed-step 60 Hz simulation, single-player vs 15 bots.
 | M12 Match flow | Done | Drop selection (3 options), zone phases, placement, spectator mode |
 | M13 Combat Analysis | Done | Post-match readout of what the bots inferred about the player |
 | M14 Debug overlay | Done | F3 — seed, zone state, per-bot perception and model |
+| M15 Second map | Done | "Kestrel" — Spine / Yard / Underpass, a denser urban combat profile |
+| M16 Exportable feed | Done | The VYORA highlight feed downloads as JSON |
 | S1 Third-person camera | Done | Tab — used to check the FPP/TPP balance claim |
 | S2 Second weapon class | Done | All 5 classes present |
 | S3 Squad mode | Done | Bots in teams of three: shared radio contacts, point/flank roles, no friendly fire, squads dissolve in the final circle. Toggleable on the start screen |
@@ -42,13 +44,13 @@ Four headless tools, no browser required:
 | `scripts/simtest.ts` | Runs 4 autopilot matches and prints pacing diagnostics |
 | `scripts/ttk.ts` | Measures base and effective TTK for every weapon |
 | `scripts/hitrate.ts` | Instruments bot shot accuracy for a single seeded match |
-| `scripts/acceptance.ts` | 19 automated checks against the design doc + 5 manual checks |
+| `scripts/acceptance.ts` | 22 automated checks against the design doc + 5 manual checks |
 | `scripts/inspect.ts` | Prints the final state of a single seeded match (debugging aid) |
 
 `scripts/acceptance.ts` is the important one — it encodes the numeric targets from
 `03-combat.md` and `08-roadmap.md` as assertions, so a balance change that breaks
 the design intent fails loudly.
-### Current status: 19/19 automated checks pass
+### Current status: 22/22 automated checks pass
 
 ```
 PASS  Zone timeline is 20-24 min (A4)
@@ -70,6 +72,9 @@ PASS  Fairness holds in squad mode (04-ai.md fairness)
 PASS  Storm schedule is published in advance (05-world.md)
 PASS  Storm cells spawn and damage what is inside (S4)
 PASS  VYORA clip detector consumes match events (05-world.md)
+PASS  Godot reads the same balance data as the web prototype (07-technical.md)
+PASS  Kestrel map resolves with a single winner (second combat profile)
+PASS  Kestrel opening minute is not a bloodbath (drop-phase gate)
 ```
 
 ## What the harness caught (these were real bugs, not tuning)
@@ -197,13 +202,44 @@ measured on its own terms.
 
 | Metric | Value | Source |
 | --- | --- | --- |
-| Automated checks | **19/19 pass** (was 12/12) | `acceptance.ts` |
+| Automated checks | **22/22 pass** (was 12/12) | `acceptance.ts` |
 | Free-for-all match length (avg, 8 seeds) | 17.8 min (11.1–19.9) | `acceptance.ts` |
 | Squad-mode match length | 17.7 min, single winner | `acceptance.ts` |
 | Squadmate deaths | 0 | `acceptance.ts` |
 | Max simultaneous radio contacts | 9 | `acceptance.ts` |
 | Storm strikes published per match | 4, first at 7 min | `acceptance.ts` |
 | Fairness violations (both modes) | 0 | `acceptance.ts` |
+
+### The Godot side is started
+
+`godot/` now holds the Phase 1 project scaffold: `project.godot`, a `Balance`
+autoload that loads the shared data, a headless `sim_test.gd` that asserts the
+zone timeline and weapon table, and a placeholder main scene that prints the
+balance table on start.
+
+Godot cannot read outside its project directory, so `shared/balance.json` is
+mirrored to `godot/data/balance.json` by `scripts/sync-balance.ts`, and the
+acceptance harness **fails if the two ever drift apart**. The Godot toolchain
+is not installed in this sandbox, so the GDScript is written but unverified —
+that is stated plainly rather than implied to be tested.
+
+## Increment 3 — second map, exportable feed, Godot scaffold
+
+| Area | What it is |
+| --- | --- |
+| **Kestrel map** | A second greybox with a different combat profile: narrow street canyons between tall blocks (Spine), container stacks (Yard), a highway interchange with sparse cover (Underpass). Selectable from the start screen |
+| **VYORA export** | The post-match highlight feed is downloadable as JSON: match stats, ranked clips, and what the bots inferred about the player |
+| **Godot Phase 1 scaffold** | `godot/project.godot`, a `Balance` autoload that reads the shared data, a headless `sim_test.gd`, and a placeholder main scene that prints the balance table |
+
+The Godot project cannot read outside its own directory, so
+`shared/balance.json` is mirrored into `godot/data/balance.json` by
+`scripts/sync-balance.ts` — and the acceptance harness **fails if the copy and
+the source ever drift apart**. The Godot toolchain is not installed in this
+sandbox, so the GDScript is written but **unverified**; that is stated rather
+than implied to be tested.
+
+Measured: Kestrel resolves in 19.9 min with a single winner and 0 opening-minute
+deaths, despite being denser than Quartermaster.
 
 ## Known gaps (deliberate, documented)
 
@@ -215,7 +251,8 @@ measured on its own terms.
 | Steering, not navmesh | Bots wedge occasionally | Godot build |
 | Adaptive model is per-bot | No collective learning yet | Godot Phase 5 |
 | No audio | Hearing is radius-based, not occlusion-based | Godot build |
-| Single greybox map | Only one combat profile is proven | Godot Phase 5 |
+| Two greybox maps, no art pass | Combat profiles are proven; look and feel are not | Godot Phase 5 |
+| Godot slice is unverified | No Godot toolchain in the development sandbox | First Godot run |
 | No netcode | Single-player only | Godot Phase 4 |
 | 16 players, not 100 | Density was tuned for 16 | Godot Phase 4+ |
 

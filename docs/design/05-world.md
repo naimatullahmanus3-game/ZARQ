@@ -22,6 +22,19 @@ Structure is chosen to create *routes and choices*, not to fill area.
 | **Kestrel** (mid-rise city block) | 25% | 4–8 storey blocks, interiors, alleys, overpass | Close-range fights; interior combat; squad coordination |
 | **The Vault** (abandoned facility) | 20% | Concrete halls, cooling towers, tunnels | High-risk high-reward loot; vertical, enclosed, ambush-heavy |
 
+> **Prototype note — two maps.** The web slice ships **two** greyboxes so more
+> than one combat profile is proven:
+>
+> | Map | Regions | Combat profile |
+> | --- | --- | --- |
+> | **Quartermaster** | Containers · Blocks · Ridge | Medium-range broken sightlines, close-range verticality, long-range high ground |
+> | **Kestrel** | Spine · Yard · Underpass | A dense mid-rise city: narrow street canyons, container stacks, and a highway interchange with sparse cover and long sightlines |
+>
+> Kestrel is deliberately *denser* than Quartermaster. Measured (seed 2468):
+> 19.9 min match, single winner, **0** deaths in the opening minute — the
+> spread-out spawns and the 45 s opening looting window keep a dense map from
+> becoming a bloodbath.
+
 **Rules for map design:**
 
 1. **Every region has a distinct combat profile** — range, sightlines, verticality.

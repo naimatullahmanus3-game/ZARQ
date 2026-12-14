@@ -7,6 +7,7 @@ import { Renderer } from "./renderer";
 import { MAP_HALF } from "./core";
 import { RARITY_COLORS } from "./content";
 import type { Clip } from "./clips";
+import type { MapVariant } from "./map";
 
 interface HudState {
   hp: number;
@@ -79,9 +80,10 @@ export default function GameClient() {
   const [pointerLockBlocked, setPointerLockBlocked] = useState(false);
   const [debugLines, setDebugLines] = useState<string[]>([]);
   const [squadMode, setSquadMode] = useState(false);
+  const [mapVariant, setMapVariant] = useState<MapVariant>("quartermaster");
 
   const startGame = useCallback(
-    (squads: boolean) => {
+    (squads: boolean, map: MapVariant) => {
       if (matchRef.current) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -117,7 +119,7 @@ export default function GameClient() {
             document.exitPointerLock?.();
           },
         },
-        { squads },
+        { squads, map },
       );
       matchRef.current = match;
       rendererRef.current = new Renderer(canvas, match.greybox);
@@ -326,6 +328,33 @@ export default function GameClient() {
     setStarted(false);
   };
 
+  const downloadFeed = () => {
+    if (!result) return;
+    const payload = {
+      title: "ZARQ — match highlights",
+      match: {
+        seed: matchRef.current?.seed ?? 0,
+        placement: result.placement,
+        operators: matchRef.current?.entities.length ?? 0,
+        kills: result.analysis.kills,
+        deaths: result.analysis.deaths,
+        damageDealt: Math.round(result.analysis.damageDealt),
+        damageTaken: Math.round(result.analysis.damageTaken),
+        headshotRate: result.analysis.headshotRate,
+        averageEngagementRange: result.analysis.averageEngagementRange,
+      },
+      clips: result.clips,
+      botAdaptation: result.analysis.botAdaptation,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `zarq-highlights-${matchRef.current?.seed ?? 0}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-black">
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
@@ -354,9 +383,25 @@ export default function GameClient() {
               />
               Squad mode — bots fight in teams of three and share contacts over the radio
             </label>
+            <div className="flex items-center gap-2 text-xs text-zinc-300">
+              <span className="text-zinc-500">Map</span>
+              {(["quartermaster", "kestrel"] as MapVariant[]).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setMapVariant(m)}
+                  className={`rounded border px-3 py-1 ${
+                    mapVariant === m
+                      ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                      : "border-zinc-700 text-zinc-400 hover:border-zinc-500"
+                  }`}
+                >
+                  {m === "quartermaster" ? "Quartermaster" : "Kestrel"}
+                </button>
+              ))}
+            </div>
             <button
               onClick={() => {
-                startGame(squadMode);
+                startGame(squadMode, mapVariant);
                 setTimeout(requestLock, 60);
               }}
               className="rounded-md bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-black hover:bg-emerald-400"
@@ -471,12 +516,21 @@ export default function GameClient() {
                 ))
               )}
             </div>
-            <button
-              onClick={restart}
-              className="rounded-md bg-emerald-500 px-5 py-2 text-sm font-semibold text-black hover:bg-emerald-400"
-            >
-              New match
-            </button>
+            <div className="flex gap-2">
+              <button
+                onClick={downloadFeed}
+                disabled={result.clips.length === 0}
+                className="rounded-md border border-zinc-700 px-4 py-2 text-sm font-semibold text-zinc-200 transition-colors hover:border-zinc-500 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Export feed
+              </button>
+              <button
+                onClick={restart}
+                className="rounded-md bg-emerald-500 px-5 py-2 text-sm font-semibold text-black hover:bg-emerald-400"
+              >
+                New match
+              </button>
+            </div>
           </div>
         </div>
       )}

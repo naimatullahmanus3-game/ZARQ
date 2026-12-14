@@ -29,6 +29,14 @@ stamina, hit registration, health/armour model.
 - The gunplay prototype (from `03-combat.md`) hits TTK targets ±15% in the headless
   sim, and a human tester confirms the mid-range duel TTK feels right.
 
+**Status:** started. `godot/` holds the project scaffold, the `Balance` autoload
+that reads `shared/balance.json` (mirrored into `godot/data/` by
+`scripts/sync-balance.ts`, with a drift check in the acceptance harness), a
+headless `sim_test.gd` that asserts the zone timeline and weapon table, and a
+placeholder main scene. The Godot toolchain is not installed in the development
+sandbox, so the GDScript is **unverified** — that is the first thing to run
+when a Godot 4 binary is available.
+
 ## Phase 2 — Combat complete
 
 Full weapon set (6 classes), attachments, loot tiers, inventory, drop/death-cache,

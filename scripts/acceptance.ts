@@ -1,6 +1,11 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Match } from "../src/game/match";
 import { measureBaseTTK } from "./ttk";
 import { WEAPONS } from "../src/game/content";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
  * Automated acceptance checks against the design doc (10-prototype-spec.md,
@@ -309,6 +314,46 @@ check(
     detector.build(match.placement, match.entities.length).length >= 0 &&
       match.killFeed.length > 0,
     `${match.killFeed.length} kill events, ${match.clips.length} clips published`,
+  );
+}
+
+// --- The Godot build must read the same balance file as the web prototype.
+{
+  const shared = readFileSync(resolve(root, "shared/balance.json"), "utf8");
+  const godotCopyPath = resolve(root, "godot/data/balance.json");
+  const synced = existsSync(godotCopyPath) ? readFileSync(godotCopyPath, "utf8") : "";
+  check(
+    "Godot reads the same balance data as the web prototype (07-technical.md)",
+    synced === shared,
+    synced === shared
+      ? "godot/data/balance.json is in sync"
+      : existsSync(godotCopyPath)
+        ? "godot/data/balance.json has drifted from shared/balance.json"
+        : "godot/data/balance.json missing — run `bun run scripts/sync-balance.ts`",
+  );
+}
+
+// --- Second map: a different combat profile must also produce a real match.
+{
+  const match = new Match(2468, {}, { autoPilot: true, map: "kestrel" });
+  let ticks = 0;
+  let firstMinuteDeaths = 0;
+  while (match.phase !== "over" && ticks < 60 * 60 * 25) {
+    match.update(1 / 60);
+    ticks += 1;
+    if (ticks === 60 * 60) firstMinuteDeaths = 16 - match.aliveEntities.length;
+  }
+  const minutes = ticks / 3600;
+  const combatKills = match.killFeed.filter((k) => k.weapon !== "Zone").length;
+  check(
+    "Kestrel map resolves with a single winner (second combat profile)",
+    match.aliveEntities.length <= 1 && minutes > 4 && minutes < 25,
+    `alive ${match.aliveEntities.length} after ${minutes.toFixed(1)}min, ${combatKills} combat kills`,
+  );
+  check(
+    "Kestrel opening minute is not a bloodbath (drop-phase gate)",
+    firstMinuteDeaths <= 5,
+    `${firstMinuteDeaths} deaths in the first minute`,
   );
 }
 

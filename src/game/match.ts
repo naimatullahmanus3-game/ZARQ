@@ -15,7 +15,7 @@ import {
   type HitResult,
   type MoveInput,
 } from "./entity";
-import { buildGreybox, type Greybox } from "./map";
+import { buildGreybox, type Greybox, type MapVariant } from "./map";
 import type { Entity, LootItem, WeaponDef, WeaponState } from "./types";
 import { Squad } from "./squad";
 import { Storm } from "./storm";
@@ -94,6 +94,8 @@ export interface MatchOptions {
    * squad mode has its own acceptance checks.
    */
   squads?: boolean;
+  /** Which greybox map to play. */
+  map?: MapVariant;
 }
 
 export class Match {
@@ -172,7 +174,7 @@ export class Match {
     this.events = events;
     this.autoPilot = options.autoPilot ?? false;
     this.rng = new RNG(seed);
-    this.greybox = buildGreybox(seed);
+    this.greybox = buildGreybox(seed, options.map ?? "quartermaster");
     this.zone = new Zone(seed);
     this.forecast = buildForecast(seed, 26);
 
@@ -298,12 +300,11 @@ export class Match {
    * than "one hot spot".
    */
   private buildDropOptions(): void {
-    const labels = ["Containers", "Blocks", "Ridge"];
     this.greybox.regions.forEach((region, i) => {
       const angle = this.rng.range(0, Math.PI * 2);
       const r = this.rng.range(0.35, 0.8) * region.radius;
       this.dropOptions.push({
-        label: labels[i] ?? region.label,
+        label: region.label,
         x: region.cx + Math.cos(angle) * r,
         z: region.cz + Math.sin(angle) * r,
       });
