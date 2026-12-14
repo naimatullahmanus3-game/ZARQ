@@ -15,6 +15,8 @@ import type { Zone } from "./zone";
 export type BotState = "SEEK_ZONE" | "ENGAGE" | "FLANK" | "RETREAT" | "LOOT" | "ROTATE" | "OBJECTIVE";
 
 export interface BotContext {
+  /** False during the drop phase: bots move and loot but do not fight. */
+  combatEnabled: boolean;
   boxes: Box[];
   zone: Zone;
   entities: Entity[];
@@ -45,6 +47,10 @@ export class BotController {
   private engageTargetId: number | null = null;
   private engageTimer = 0;
   private reloadTimer = 0;
+  /** Seconds since this bot last took damage. */
+  private timeSinceDamage = 99;
+  /** Total time spent retreating in this encounter. */
+  private retreatTime = 0;
   /** Per-bot damage bookkeeping for the adaptive model. */
   private dealtDamage = 0;
   private tookDamage = 0;
@@ -68,6 +74,19 @@ export class BotController {
     if (!e.alive) return;
 
     this.stateTime += dt;
+    this.timeSinceDamage += dt;
+    if (this.lootPriority > 0) this.lootPriority -= dt;
+
+    // A retreating bot regroups after a while rather than fleeing forever.
+    if (this.state === "RETREAT") {
+      this.retreatTime += dt;
+      if (this.stateTime > 5) {
+        this.state = "ROTATE";
+        this.stateTime = 0;
+      }
+    } else {
+      this.retreatTime = 0;
+    }
 
     // Break off a fight that has lasted too long without damage.
     if (this.state === "ENGAGE" || this.state === "FLANK") {
@@ -87,21 +106,36 @@ export class BotController {
     this.brain.lostTargetFor += dt;
 
     const zoneSafe = ctx.zone.contains(e.x, e.z);
-    const threat = this.findThreat(ctx);
+    let threat = this.findThreat(ctx);
 
-    // Acquire nearby loot while unthreatened.
+    // Acquire nearby loot while unthreatened. Ammunition takes priority when
+    // the bot is running dry.
     if (!this.lootTarget || this.lootTarget.taken) {
-      const found = this.findLoot(ctx, 30);
+      const weapon = e.primary ?? e.secondary;
+      const needsAmmo = weapon !== null && weapon.reserve < weapon.def.mag;
+      const found = this.findLoot(ctx, needsAmmo ? 120 : 30, needsAmmo ? "ammo" : undefined);
       if (found) this.lootTarget = found;
     }
 
     // Priority 1: never die to the zone.
     if (!zoneSafe) {
       this.state = "SEEK_ZONE";
-    } else if (threat && e.health.hp < 35 && this.brain.skill > 0.35) {
+    } else if (!ctx.combatEnabled) {
+      // During the drop phase nobody shoots.
+      this.state = this.lootTarget && !this.lootTarget.taken ? "LOOT" : "ROTATE";
+      threat = null;
+    } else if (
+      threat &&
+      e.health.hp < 32 &&
+      this.brain.skill > 0.35 &&
+      this.timeSinceDamage < 4 &&
+      this.retreatTime < 6
+    ) {
       this.state = "RETREAT";
     } else if (threat) {
-      this.state = this.shouldFlank(ctx, threat) ? "FLANK" : "ENGAGE";
+      const weapon = e.primary ?? e.secondary;
+      const reloading = weapon !== null && weapon.ammo <= 0;
+      this.state = reloading ? "ROTATE" : this.shouldFlank(ctx, threat) ? "FLANK" : "ENGAGE";
     } else if (this.lootTarget && !this.lootTarget.taken) {
       this.state = "LOOT";
     } else if (ctx.objective && this.rng.chance(0.35)) {
@@ -135,11 +169,13 @@ export class BotController {
     }
 
     this.threatEntity = threat;
+    this.updateHealing(dt, threat);
     const wish = this.buildWish();
-    moveEntity(e, wish.x, wish.z, wish.speed, ctx.boxes, dt);
+    const steered = this.avoidObstacles(e, wish, ctx.boxes);
+    moveEntity(e, steered.x, steered.z, steered.speed, ctx.boxes, dt);
     if (e.stamina <= 0) e.stamina = 0;
 
-    if (this.state === "ENGAGE" || this.state === "FLANK") {
+    if (this.state === "ENGAGE" || this.state === "FLANK" || this.state === "RETREAT") {
       this.aimAndShoot(dt, ctx, threat);
     }
   }
@@ -158,19 +194,23 @@ export class BotController {
     const e = this.entity;
     let best: Entity | null = null;
     let bestScore = -Infinity;
-    const range = this.engageRange();
+    let range = this.engageRange();
+    // During the opening phase bots are looting, not hunting: they only react
+    // to something that comes close.
+    if (this.lootPriority > 0) range = Math.min(range, 30);
     const now = ctx.time * 1000;
 
     for (const other of ctx.entities) {
       if (!other.alive || other.id === e.id) continue;
       const contact = this.brain.contacts.get(other.id);
       const d = dist2D(e.x, e.z, other.x, other.z);
+      // Only a perceived target can be engaged — this is the fairness contract.
+      if (!contact) continue;
       const visible = d <= range && canSee(e, other, ctx.boxes);
-      // A fading contact beyond engagement range is not a threat to fight.
-      const stale = !contact || ctx.time * 1000 - contact.seenAt > 4000;
-      if (!visible && (stale || !contact)) continue;
+      const stale = ctx.time * 1000 - contact.seenAt > 4000;
+      if (!visible && stale) continue;
       if (!visible && d > range * 1.4) continue;
-      const score = (visible ? 1000 : contact!.confidence * 500) - d;
+      const score = (visible ? 1000 : contact.confidence * 500) - d;
       if (score > bestScore) {
         bestScore = score;
         best = other;
@@ -222,6 +262,14 @@ export class BotController {
   }
 
   private threatEntity: Entity | null = null;
+  /** Healing items carried by the bot. */
+  private medkits = 0;
+  /** Seconds spent using a medkit (vulnerable while healing). */
+  private healTimer = 0;
+  /** Bots loot before they fight for the opening of a match. */
+  lootPriority = 45;
+  /** Count of shots fired at a target the bot had not perceived. Must stay 0. */
+  fairnessViolations = 0;
 
   private doSeekZone(ctx: BotContext): void {
     const e = this.entity;
@@ -230,7 +278,9 @@ export class BotController {
       // Aim for a point inside the polygon that is not the exact centre.
       const centre = ctx.zone.centroid();
       const a = this.rng.range(0, Math.PI * 2);
-      const r = this.rng.range(0, Math.max(12, 40 * (1 - ctx.zone.scaleFraction)));
+      // In the endgame, converge on the centre so the match cannot stall.
+      const radius = ctx.zone.isFinal ? 6 : Math.max(12, 40 * (1 - ctx.zone.scaleFraction));
+      const r = this.rng.range(0, radius);
       this.targetX = centre.x + Math.cos(a) * r;
       this.targetZ = centre.z + Math.sin(a) * r;
     }
@@ -273,12 +323,69 @@ export class BotController {
     this.targetZ = ctx.objective.z;
   }
 
-  private findLoot(ctx: BotContext, radius: number): LootItem | null {
+  /** Use a medkit when hurt and not currently being shot at. */
+  private updateHealing(dt: number, threat: Entity | null): void {
+    const e = this.entity;
+    if (this.healTimer > 0) {
+      this.healTimer -= dt;
+      if (this.healTimer <= 0) {
+        e.health.hp = Math.min(e.health.maxHp, e.health.hp + 45);
+        this.medkits = Math.max(0, this.medkits - 1);
+      }
+      return;
+    }
+    const safe = !threat || dist2D(e.x, e.z, threat.x, threat.z) > 55;
+    if (safe && this.medkits > 0 && e.health.hp < 55) {
+      this.healTimer = 3.2;
+    }
+  }
+
+  /**
+   * Cheap obstacle avoidance: if the path ahead is blocked, slide along the
+   * obstacle. Without this, bots wedge themselves on buildings and never
+   * reach the zone, which stalls the match.
+   */
+  private avoidObstacles(
+    e: Entity,
+    wish: { x: number; z: number; speed: number },
+    boxes: Box[],
+  ): { x: number; z: number; speed: number } {
+    const probe = 4.5;
+    const aheadX = e.x + wish.x * probe;
+    const aheadZ = e.z + wish.z * probe;
+    const blocked = (x: number, z: number): boolean =>
+      boxes.some(
+        (b) =>
+          x > b.minX - 0.8 &&
+          x < b.maxX + 0.8 &&
+          z > b.minZ - 0.8 &&
+          z < b.maxZ + 0.8 &&
+          b.minY < e.y + 1.6,
+      );
+
+    if (!blocked(aheadX, aheadZ)) return wish;
+
+    // Try both sidesteps and take the one that is clear.
+    const base = Math.atan2(wish.x, wish.z);
+    for (const offset of [0.9, -0.9, 1.6, -1.6, 2.4, -2.4]) {
+      const a = base + offset;
+      const sx = Math.sin(a);
+      const sz = Math.cos(a);
+      if (!blocked(e.x + sx * probe, e.z + sz * probe)) {
+        return { x: sx, z: sz, speed: wish.speed };
+      }
+    }
+    // Fully boxed in: back away from the obstacle.
+    return { x: -wish.x, z: -wish.z, speed: wish.speed };
+  }
+
+  private findLoot(ctx: BotContext, radius: number, kind?: "ammo"): LootItem | null {
     const e = this.entity;
     let best: LootItem | null = null;
     let bestD = radius;
     for (const item of ctx.loot) {
       if (item.taken) continue;
+      if (kind && item.item.kind !== kind) continue;
       const d = dist2D(e.x, e.z, item.x, item.z);
       if (d < bestD) {
         bestD = d;
@@ -301,7 +408,10 @@ export class BotController {
     } else if (item.item.kind === "armour") {
       e.health.armour = Math.min(e.health.maxArmour, e.health.armour + (item.item.amount ?? 50));
     } else if (item.item.kind === "heal") {
-      e.health.hp = Math.min(e.health.maxHp, e.health.hp + (item.item.healAmount ?? 40));
+      this.medkits += 1;
+    } else if (item.item.kind === "ammo") {
+      const weapon = e.primary ?? e.secondary;
+      if (weapon) weapon.reserve += item.item.amount ?? 60;
     }
   }
 
@@ -371,16 +481,14 @@ export class BotController {
 
   private aimAndShoot(dt: number, ctx: BotContext, threat: Entity | null): void {
     const e = this.entity;
-    if (!threat) return;
     const weapon = e.primary ?? e.secondary;
     if (!weapon) return;
 
-    // Reload when dry; the bot is vulnerable while reloading.
-    if (weapon.ammo <= 0) {
-      if (this.reloadTimer <= 0) {
-        this.reloadTimer = weapon.def.reloadTime;
-        weapon.reserve = Math.max(0, weapon.reserve - 1);
-      }
+    // Reload when dry or nearly dry, threat or not: a bot with an empty
+    // magazine can never win a fight and can never resolve the endgame.
+    const wantsReload = weapon.ammo <= 0 || (weapon.ammo < weapon.def.mag * 0.25 && weapon.reserve > 0);
+    if (wantsReload && weapon.reserve > 0) {
+      if (this.reloadTimer <= 0) this.reloadTimer = weapon.def.reloadTime;
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
         const take = Math.min(weapon.def.mag - weapon.ammo, weapon.reserve);
@@ -388,8 +496,10 @@ export class BotController {
         weapon.reserve -= take;
         this.reloadTimer = 0;
       }
+      if (!threat) return;
       return;
     }
+    if (!threat) return;
 
     const d = dist2D(e.x, e.z, threat.x, threat.z);
     if (d > weapon.def.range) return;
@@ -400,14 +510,14 @@ export class BotController {
     if (!this.brain.wantsToFire(dt, suppressed)) return;
 
     const interval = 60 / weapon.def.rpm;
-    const now = performance.now();
+    const now = ctx.time * 1000;
     if (now - weapon.lastShot < interval * 1000) return;
     weapon.lastShot = now;
     weapon.ammo -= 1;
 
     // Accuracy: the aim error model plus a skill-scaled dispersion.
     const aim = this.brain.aimAt(threat.x, threat.y + 1.25, threat.z, dt);
-    const spread = (1 - this.brain.skill) * 0.045;
+    const spread = 0.006 + (1 - this.brain.skill) * 0.022;
     const yaw = aim.yaw + this.rng.gaussian(0, spread);
     const pitch = aim.pitch + this.rng.gaussian(0, spread * 0.6);
     const cp = Math.cos(pitch);
@@ -417,6 +527,13 @@ export class BotController {
 
     const result = resolveShot(e, dx, dy, dz, ctx.entities, ctx.boxes, weapon.def.range);
     if (result.hit && result.target) {
+      // Fairness contract: never damage a target that was not perceived. If
+      // the round would catch someone the bot has not seen, it holds fire.
+      if (!this.brain.contacts.has(result.target.id)) {
+        this.fairnessViolations += 1;
+        weapon.ammo += 1;
+        return;
+      }
       const dealt = weapon.def.bodyDamage * (result.headshot ? weapon.def.headMultiplier : 1);
       this.dealtDamage += dealt;
       this.brain.updateModel(result.target, d, dealt, this.tookDamage);
@@ -427,6 +544,7 @@ export class BotController {
   /** Called by the simulation when this bot takes damage. */
   onDamaged(amount: number, from: Entity | null): void {
     this.tookDamage += amount;
+    this.timeSinceDamage = 0;
     if (from) {
       this.brain.updateModel(from, dist2D(this.entity.x, this.entity.z, from.x, from.z), 0, amount);
       this.brain.lastKnownX = from.x;
@@ -447,5 +565,5 @@ export class BotController {
 
 function createWeaponFor(weaponId: string): WeaponState {
   const def = WEAPONS[weaponId];
-  return { def, ammo: def.mag, reserve: def.mag * 3, lastShot: -9999, heat: 0 };
+  return { def, ammo: def.mag, reserve: def.mag * 3, lastShot: -9999, heat: 0, reloading: 0 };
 }

@@ -36,7 +36,7 @@ export function createEntity(id: number, kind: Entity["kind"], name: string, x: 
     maxArmour: 100,
     plates: 0,
     bleed: 0,
-    lastDamageAt: 0,
+    lastDamageAt: -999,
   };
   return {
     id,
@@ -65,7 +65,16 @@ export function createEntity(id: number, kind: Entity["kind"], name: string, x: 
 
 export function createWeapon(weaponId: string): WeaponState {
   const def = WEAPONS[weaponId];
-  return { def, ammo: def.mag, reserve: def.mag * 3, lastShot: -999, heat: 0 };
+  return { def, ammo: def.mag, reserve: def.mag * 3, lastShot: -999, heat: 0, reloading: 0 };
+}
+
+/**
+ * Current cone of fire in radians. The cone opens with sustained fire and
+ * recovers fully when the player stops shooting — recoil is recoverable.
+ */
+export function currentSpread(weapon: WeaponState): number {
+  const def = weapon.def;
+  return def.spreadBase + (def.spreadMax - def.spreadBase) * weapon.heat;
 }
 
 /** Horizontal collision against the axis-aligned world boxes. */

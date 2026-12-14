@@ -4,6 +4,15 @@
 
 ### v1 map: **"Quartermaster"** — 4 km × 4 km, 100 players
 
+> **Prototype note.** The web slice uses a **1.6 km** greybox, not 4 km. The
+> reason is density: the design doc's 4 km for 100 players implies ~16,000 m²
+> per player, and a 500 m map for 16 players is 2.5× denser than that — which
+> measurably produced a bloodbath (9–12 deaths in the opening minute, matches
+> over in under 3 minutes). Scaling the map to 1.6 km restored the intended
+> player density: opening-minute deaths fell to 0–2 and match length returned to
+> the 17–20 minute band. **Density, not absolute size, is the design
+> constraint** — and it is a lever the 100-player map must respect.
+
 Structure is chosen to create *routes and choices*, not to fill area.
 
 | Region | Share | Character | Purpose |

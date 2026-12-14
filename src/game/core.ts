@@ -1,7 +1,12 @@
 export const TICK_RATE = 60;
 export const TICK = 1 / TICK_RATE;
 
-export const MAP_SIZE = 500;
+/**
+ * Map size in metres. The design doc specifies 4km for 100 players; the
+ * prototype runs 16 participants, so 1.6km keeps a comparable player density
+ * (m² per player) instead of cramming everyone together.
+ */
+export const MAP_SIZE = 1600;
 export const MAP_HALF = MAP_SIZE / 2;
 
 export const PLAYER_RADIUS = 0.4;

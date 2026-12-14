@@ -1,10 +1,12 @@
-import { RNG, clamp, dist2D, dist3D, formatClock } from "./core";
-import { MatchModel, type SoundEvent } from "./ai";
+import { MAP_HALF, RNG, angleDelta, clamp, dist2D, dist3D, formatClock } from "./core";
+import { MatchModel, PERCEPTION, type SoundEvent } from "./ai";
 import { BotController } from "./bots";
 import { applyDamage, createWeaponState, spawnLoot } from "./combat";
 import {
   applyMovement,
+  canSee,
   createEntity,
+  currentSpread,
   createWeapon,
   eyeY,
   resolveShot,
@@ -17,6 +19,7 @@ import { buildForecast, weatherAt, type ForecastEntry } from "./weather";
 import { Zone } from "./zone";
 
 export const BOT_COUNT = 15;
+/** Drop phase + full zone timeline + endgame buffer. */
 export const MATCH_SECONDS = 22 * 60;
 
 export type MatchPhase = "drop" | "live" | "over";
@@ -94,7 +97,14 @@ export class Match {
   readonly matchModel = new MatchModel();
   phase: MatchPhase = "drop";
   elapsed = 0;
+  /** Monotonic match clock in seconds. All gameplay timing uses this, never
+   *  wall-clock time, so a seed reproduces a match exactly. */
+  clock = 0;
   dropTime = 12;
+  /** Candidate drop points shown during the drop phase (press 1/2/3). */
+  readonly dropOptions: { label: string; x: number; z: number }[] = [];
+  dropSelected = false;
+  dropIndex = 0;
   playerInput: PlayerInput = {
     forward: 0,
     strafe: 0,
@@ -117,6 +127,9 @@ export class Match {
   private rng: RNG;
   private nextId = 1;
   private lastFire = -999;
+  /** Wall-clock time of the last player shot, kept separately from match time
+   *  because firing cadence is a client-side feel concern. */
+  private lastFireWall = -999;
   private analysis: CombatAnalysis = {
     engagements: 0,
     closeEngagements: 0,
@@ -133,6 +146,8 @@ export class Match {
   private shotsFired = 0;
   private placement = 0;
   readonly autoPilot: boolean;
+  /** True once the player is dead and the camera follows a surviving bot. */
+  spectating = false;
   /** Autopilot controller used when autoPilot is enabled. */
   private pilot: BotController | null = null;
 
@@ -170,8 +185,9 @@ export class Match {
       }
     }
 
-    this.loot = spawnLoot({ rng: this.rng, obstacles: this.greybox.obstacles, count: 190 });
+    this.loot = spawnLoot({ rng: this.rng, obstacles: this.greybox.obstacles, count: 420 });
     this.spawnObjective();
+    this.buildDropOptions();
 
     if (this.autoPilot) {
       this.pilot = new BotController(this.player, seed + 104729, 0.55, "You");
@@ -179,16 +195,56 @@ export class Match {
   }
 
   private pickSpawn(): { x: number; z: number } {
-    for (let attempt = 0; attempt < 40; attempt++) {
-      const region = this.rng.pick(this.greybox.regions);
+    // Spread bots across the whole map rather than clustering them in regions:
+    // the opening minute should not be a bloodbath.
+    for (let attempt = 0; attempt < 120; attempt++) {
+      // Distributed across the whole map: a BR opens with players spread out,
+      // not clustered into three blobs.
       const angle = this.rng.range(0, Math.PI * 2);
-      const r = Math.sqrt(this.rng.float()) * region.radius * 0.92;
-      const x = region.cx + Math.cos(angle) * r;
-      const z = region.cz + Math.sin(angle) * r;
+      const r = Math.sqrt(this.rng.float()) * (MAP_HALF - 30);
+      const x = Math.cos(angle) * r;
+      const z = Math.sin(angle) * r;
+      if (Math.abs(x) > MAP_HALF - 20 || Math.abs(z) > MAP_HALF - 20) continue;
       if (this.greybox.obstacles.some((o) => Math.hypot(x - o.x, z - o.z) < o.size + 2)) continue;
+      let tooClose = false;
+      for (const other of this.entities) {
+        if (Math.hypot(x - other.x, z - other.z) < 160) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
       return { x, z };
     }
     return { x: 0, z: 0 };
+  }
+
+  /**
+   * Three drop candidates, one per region. The design doc requires drop quality
+   * to be normalised, so each option offers a different risk profile rather
+   * than "one hot spot".
+   */
+  private buildDropOptions(): void {
+    const labels = ["Containers", "Blocks", "Ridge"];
+    this.greybox.regions.forEach((region, i) => {
+      const angle = this.rng.range(0, Math.PI * 2);
+      const r = this.rng.range(0.35, 0.8) * region.radius;
+      this.dropOptions.push({
+        label: labels[i] ?? region.label,
+        x: region.cx + Math.cos(angle) * r,
+        z: region.cz + Math.sin(angle) * r,
+      });
+    });
+  }
+
+  /** Choose a drop point (index 0..2). */
+  selectDrop(index: number): void {
+    const option = this.dropOptions[index];
+    if (!option) return;
+    this.player.x = option.x;
+    this.player.z = option.z;
+    this.dropSelected = true;
+    this.dropIndex = index;
   }
 
   private spawnObjective(): void {
@@ -219,6 +275,7 @@ export class Match {
 
   update(dt: number): void {
     if (this.phase === "over") return;
+    this.clock += dt;
 
     if (this.phase === "drop") {
       this.dropTime -= dt;
@@ -231,6 +288,7 @@ export class Match {
     }
 
     this.updatePlayer(dt);
+    this.updatePlayerPerception(this.clock * 1000);
     this.updateBots(dt);
     this.updateHealth(dt);
     this.checkMatchEnd();
@@ -284,17 +342,28 @@ export class Match {
     const weapon = p.activeSlot === 0 ? p.primary : p.secondary;
     if (!weapon) return;
 
-    if (input.reload && weapon.ammo < weapon.def.mag) {
-      weapon.ammo = weapon.def.mag;
-      weapon.reserve = Math.max(0, weapon.reserve - weapon.def.mag);
+    // Reload takes time and interrupts firing.
+    if (weapon.reloading > 0) {
+      weapon.reloading -= dt;
+      if (weapon.reloading <= 0) {
+        const take = Math.min(weapon.def.mag - weapon.ammo, weapon.reserve);
+        weapon.ammo += take;
+        weapon.reserve -= take;
+        weapon.reloading = 0;
+      }
+    } else if (input.reload && weapon.ammo < weapon.def.mag && weapon.reserve > 0) {
+      weapon.reloading = weapon.def.reloadTime;
       this.emitSound(p, "reload", 12);
     }
 
-    if (input.fire && weapon.ammo > 0) {
+    // Recoil heat decays when the player stops shooting.
+    weapon.heat = Math.max(0, weapon.heat - dt * 0.55);
+
+    if (input.fire && weapon.ammo > 0 && weapon.reloading <= 0 && this.phase === "live") {
       const now = performance.now();
       const interval = 60 / weapon.def.rpm;
-      if (now - this.lastFire >= interval * 1000) {
-        this.lastFire = now;
+      if (now - this.lastFireWall >= interval * 1000) {
+        this.lastFireWall = now;
         weapon.ammo -= 1;
         this.shotsFired += 1;
         this.firePlayerShot(weapon);
@@ -304,7 +373,7 @@ export class Match {
 
   private firePlayerShot(weapon: WeaponState): void {
     const p = this.player;
-    const spreadRad = (weapon.def.spreadBase + weapon.heat * 0.02) * (Math.PI / 180);
+    const spreadRad = currentSpread(weapon) * (Math.PI / 180);
     const pellets = weapon.def.pellets;
     for (let i = 0; i < pellets; i++) {
       const yaw = p.yaw + this.rng.gaussian(0, spreadRad);
@@ -322,6 +391,7 @@ export class Match {
           dealt,
           result.headshot,
           weapon.def.armourDamage * (result.headshot ? 1.5 : 1),
+          this.clock,
         );
         this.analysis.damageDealt += dealt;
         if (result.headshot) this.headshots += 1;
@@ -330,17 +400,18 @@ export class Match {
           : result.target.health.armour > 0
             ? "armour"
             : "hit";
-        this.hitFeedback.push({ kind, at: performance.now() });
-        this.events.onHit?.({ kind, at: performance.now() });
+        this.hitFeedback.push({ kind, at: this.clock * 1000 });
+        this.events.onHit?.({ kind, at: this.clock * 1000 });
         if (outcome.killed) this.registerDeath(result.target, p, weapon.def.name);
       }
     }
-    weapon.heat = Math.min(10, weapon.heat + 1);
+    weapon.heat = Math.min(1, weapon.heat + weapon.def.spreadPerShot / Math.max(0.5, weapon.def.spreadMax - weapon.def.spreadBase));
     this.emitSound(p, "gunshot", 60);
   }
 
   private updateBots(dt: number): void {
     const ctx = {
+      combatEnabled: this.phase === "live",
       boxes: this.greybox.boxes,
       zone: this.zone,
       entities: this.entities,
@@ -349,7 +420,7 @@ export class Match {
         ? { x: this.objective.x, z: this.objective.z }
         : null,
       matchModel: this.matchModel,
-      time: this.elapsed,
+      time: this.clock,
       playerEntity: this.player,
       onShot: (shooter: Entity, weapon: WeaponDef, result: HitResult) => {
         this.events.onShot?.(shooter, weapon, result);
@@ -360,18 +431,23 @@ export class Match {
             dealt,
             result.headshot,
             weapon.armourDamage * (result.headshot ? 1.5 : 1),
+            this.clock,
           );
           if (outcome.killed) {
             this.registerDeath(result.target, shooter, weapon.name);
-          } else if (result.target.kind === "player") {
+          } else {
+            // Every victim is told who hit them — bots included. Without this
+            // bots never learn anything about the players they fight.
+            this.notifyDamaged(result.target, shooter, dealt);
+          }
+          if (result.target.kind === "player") {
             this.analysis.damageTaken += dealt;
             const indicator = {
               angle: Math.atan2(shooter.x - this.player.x, -(shooter.z - this.player.z)),
-              at: performance.now(),
+              at: this.clock * 1000,
             };
             this.damageIndicators.push(indicator);
             this.events.onDamageTaken?.(indicator);
-            this.notifyDamaged(result.target, shooter, dealt);
           }
         }
       },
@@ -401,7 +477,8 @@ export class Match {
   }
 
   private updateHealth(dt: number): void {
-    const now = performance.now();
+    // Match clock is in seconds; health timestamps are seconds too.
+    const now = this.clock;
     for (const e of this.entities) {
       if (!e.alive) continue;
       if (e.health.bleed > 0) {
@@ -411,7 +488,8 @@ export class Match {
           this.registerDeath(e, null, "Bleeding");
         }
       }
-      if (now - e.health.lastDamageAt > 6000 && e.health.hp < e.health.maxHp) {
+      // Regeneration tops up to 75 hp, never above and never downward.
+      if (now - e.health.lastDamageAt > 6 && e.health.hp < 75) {
         e.health.hp = Math.min(75, e.health.hp + 2 * dt);
       }
     }
@@ -427,32 +505,30 @@ export class Match {
     if (victim.kind === "player") {
       this.analysis.deaths += 1;
       this.placement = this.remaining + 1;
+      this.spectating = true;
     }
     this.killFeed.push({
       killer: killer?.name ?? "Zone",
       victim: victim.name,
       weapon,
-      at: performance.now(),
+      at: this.clock * 1000,
     });
     this.events.onKill?.({
       killer: killer?.name ?? "Zone",
       victim: victim.name,
       weapon,
-      at: performance.now(),
+      at: this.clock * 1000,
     });
   }
 
   private checkMatchEnd(): void {
     if (this.phase === "over") return;
     if (this.phase !== "live") return;
-    if (!this.player.alive) {
-      this.phase = "over";
-      this.finalise();
-      return;
-    }
+    // The match only ends when one player is left standing. The player's own
+    // death drops them into spectator mode instead of ending the match.
     if (this.aliveEntities.length <= 1) {
       this.phase = "over";
-      this.placement = 1;
+      if (this.player.alive) this.placement = 1;
       this.finalise();
     }
   }
@@ -494,7 +570,7 @@ export class Match {
     this.events.onMatchEnd?.(this.placement, this.analysis);
   }
 
-  get clock(): string {
+  get matchClock(): string {
     return formatClock(MATCH_SECONDS - this.elapsed);
   }
 
@@ -504,6 +580,37 @@ export class Match {
 
   get aimOrigin(): { x: number; y: number; z: number } {
     return { x: this.player.x, y: eyeY(this.player), z: this.player.z };
+  }
+
+  /**
+   * Entities the player has actually perceived: within view range, inside the
+   * view cone, and with clear line of sight. This is the only source the
+   * minimap is allowed to draw enemies from.
+   */
+  readonly playerContacts = new Map<number, { x: number; z: number; at: number }>();
+
+  private updatePlayerPerception(now: number): void {
+    const p = this.player;
+    if (!p.alive) return;
+    const seen = new Set<number>();
+    for (const other of this.entities) {
+      if (!other.alive || other.id === p.id) continue;
+      const dx = other.x - p.x;
+      const dz = other.z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d > PERCEPTION.viewRange) continue;
+      const angle = Math.atan2(dx, -dz);
+      const off = Math.abs(angleDelta(p.yaw, angle));
+      const allowedFov = PERCEPTION.fov + Math.min(Math.PI / 2, d / PERCEPTION.viewRange) * 0.8;
+      if (off > allowedFov) continue;
+      if (!canSee(p, other, this.greybox.boxes)) continue;
+      seen.add(other.id);
+      this.playerContacts.set(other.id, { x: other.x, z: other.z, at: now });
+    }
+    // Contacts decay: last known position, not live tracking.
+    for (const [id, contact] of this.playerContacts) {
+      if (!seen.has(id) && now - contact.at > 6000) this.playerContacts.delete(id);
+    }
   }
 
   /** Nearest loot the player is looking at, for the interact prompt. */

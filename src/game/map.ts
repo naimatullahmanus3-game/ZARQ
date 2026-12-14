@@ -18,9 +18,9 @@ export interface Greybox {
 }
 
 const REGION_DEFS: Omit<GreyboxRegion, "tint">[] = [
-  { id: "containers", label: "Containers", cx: -95, cz: 40, radius: 105 },
-  { id: "blocks", label: "Blocks", cx: 85, cz: -30, radius: 110 },
-  { id: "ridge", label: "Ridge", cx: 10, cz: -140, radius: 120 },
+  { id: "containers", label: "Containers", cx: -300, cz: 130, radius: 340 },
+  { id: "blocks", label: "Blocks", cx: 280, cz: -100, radius: 350 },
+  { id: "ridge", label: "Ridge", cx: 30, cz: -450, radius: 380 },
 ];
 
 function box(
@@ -62,37 +62,37 @@ export function buildGreybox(seed: number): Greybox {
   boxes.push(box(MAP_HALF, 0, t, 8, MAP_HALF * 2, 0, "concrete"));
 
   // --- Containers region: long rows of hard cover with broken sightlines.
-  for (let row = 0; row < 5; row++) {
-    const z = -20 + row * 26 + rng.range(-4, 4);
-    const x = -130 + rng.range(-20, 20);
-    const count = rng.int(3, 5);
+  for (let row = 0; row < 9; row++) {
+    const z = -60 + row * 84 + rng.range(-12, 12);
+    const x = -430 + rng.range(-60, 60);
+    const count = rng.int(4, 7);
     for (let i = 0; i < count; i++) {
-      const cx = x + i * 8.5 + rng.range(-1.5, 1.5);
-      const cz = z + rng.range(-2.5, 2.5);
-      const sx = rng.range(4.5, 7);
-      const sz = rng.range(2.4, 3.2);
-      const sy = rng.range(2.6, 3.4);
+      const cx = x + i * 27 + rng.range(-5, 5);
+      const cz = z + rng.range(-8, 8);
+      const sx = rng.range(14, 22);
+      const sz = rng.range(8, 11);
+      const sy = rng.range(8, 11);
       boxes.push(box(cx, cz, sx, sy, sz, 0, "metal"));
       obstacles.push({ x: cx, z: cz, size: Math.max(sx, sz) });
       covers.push({ x: cx, z: cz, nx: 0, nz: 1 });
     }
   }
   // Gantry crane legs for high cover.
-  for (let i = 0; i < 4; i++) {
-    const cx = -110 + i * 24;
-    boxes.push(box(cx, 95, 1.4, 14, 1.4, 0, "metal"));
-    covers.push({ x: cx, z: 95, nx: 0, nz: 1 });
+  for (let i = 0; i < 5; i++) {
+    const cx = -350 + i * 78;
+    boxes.push(box(cx, 300, 4, 42, 4, 0, "metal"));
+    covers.push({ x: cx, z: 300, nx: 0, nz: 1 });
   }
-  boxes.push(box(-86, 95, 74, 1.2, 3, 13.5, "metal"));
+  boxes.push(box(-270, 300, 240, 3.5, 9, 40, "metal"));
 
   // --- Blocks region: mid-rise interiors and alleys.
-  for (let b = 0; b < 9; b++) {
-    const cx = 30 + (b % 3) * 34 + rng.range(-6, 6);
-    const cz = -80 + Math.floor(b / 3) * 40 + rng.range(-6, 6);
-    const sx = rng.range(12, 18);
-    const sz = rng.range(12, 18);
+  for (let b = 0; b < 16; b++) {
+    const cx = 90 + (b % 4) * 110 + rng.range(-18, 18);
+    const cz = -260 + Math.floor(b / 4) * 130 + rng.range(-18, 18);
+    const sx = rng.range(38, 56);
+    const sz = rng.range(38, 56);
     const floors = rng.int(2, 4);
-    const fh = 3.4;
+    const fh = 11;
     // Ground floor walls with a doorway gap.
     const gap = rng.range(-sx / 4, sx / 4);
     const half = (sx - 3) / 2;
@@ -105,36 +105,36 @@ export function buildGreybox(seed: number): Greybox {
     for (let f = 1; f < floors; f++) {
       boxes.push(box(cx, cz, sx + 6, 0.6, sz + 6, f * fh, "concrete"));
     }
-    boxes.push(box(cx + sx / 2 + 2, cz + sz / 2, 3, fh, 3, 0, "concrete"));
-    boxes.push(box(cx + sx / 2 + 2.6, cz + sz / 2, 2.4, 0.4, 2.4, fh, "concrete"));
+    boxes.push(box(cx + sx / 2 + 8, cz + sz / 2, 10, fh, 10, 0, "concrete"));
+    boxes.push(box(cx + sx / 2 + 11, cz + sz / 2, 8, 1.4, 8, fh, "concrete"));
     obstacles.push({ x: cx, z: cz, size: Math.max(sx, sz) });
     covers.push({ x: cx, z: cz, nx: 0, nz: 1 });
   }
 
   // --- Ridge region: high ground with sparse cover.
-  for (let i = 0; i < 26; i++) {
-    const cx = rng.range(-110, 130);
-    const cz = rng.range(-220, -60);
-    const s = rng.range(4, 13);
-    const h = rng.range(3, 11);
+  for (let i = 0; i < 70; i++) {
+    const cx = rng.range(-360, 420);
+    const cz = rng.range(-700, -190);
+    const s = rng.range(12, 40);
+    const h = rng.range(8, 30);
     boxes.push(box(cx, cz, s, h, s, 0, "terrain"));
     obstacles.push({ x: cx, z: cz, size: s });
     covers.push({ x: cx, z: cz, nx: 0, nz: 1 });
   }
   // Bunkers: hard cover with a single entrance.
-  for (const [bx, bz] of [[-30, -175], [55, -190]] as const) {
-    boxes.push(box(bx, bz, 16, 4.2, 16, 0, "concrete"));
-    boxes.push(box(bx, bz, 9, 4.2, 9, 4.2, "concrete"));
+  for (const [bx, bz] of [[-100, -560], [180, -610]] as const) {
+    boxes.push(box(bx, bz, 52, 13, 52, 0, "concrete"));
+    boxes.push(box(bx, bz, 28, 13, 28, 13, "concrete"));
     obstacles.push({ x: bx, z: bz, size: 16 });
     covers.push({ x: bx, z: bz, nx: 0, nz: 1 });
   }
 
   // Scattered soft cover across the whole map.
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 130; i++) {
     const cx = rng.range(-MAP_HALF + 20, MAP_HALF - 20);
     const cz = rng.range(-MAP_HALF + 20, MAP_HALF - 20);
-    const s = rng.range(1.6, 4.5);
-    boxes.push(box(cx, cz, s, rng.range(1, 2.2), s, 0, rng.chance(0.4) ? "foliage" : "wood"));
+    const s = rng.range(5, 14);
+    boxes.push(box(cx, cz, s, rng.range(3, 7), s, 0, rng.chance(0.4) ? "foliage" : "wood"));
     obstacles.push({ x: cx, z: cz, size: s });
   }
 

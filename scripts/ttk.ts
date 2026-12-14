@@ -66,7 +66,7 @@ export function report(): string {
   return rows.join("\n");
 }
 
-if (import.meta.main) {
+if (process.argv[1]?.endsWith("ttk.ts")) {
   console.log("band hit rates: close 0.55, mid 0.35, long 0.22\n");
   console.log(report());
 }

@@ -86,7 +86,10 @@ export interface WeaponState {
   ammo: number;
   reserve: number;
   lastShot: number;
+  /** 0..1 accumulated recoil heat; decays over time. */
   heat: number;
+  /** Seconds remaining on a reload. */
+  reloading: number;
 }
 
 export interface Entity {

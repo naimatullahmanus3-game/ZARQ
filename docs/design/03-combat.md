@@ -24,21 +24,32 @@ This makes "who was already hurt" matter more than "who shot first".
 
 | Weapon class | Example | Body dmg | Armour dmg | Headshot mult | RPM | Mag |
 | --- | --- | --- | --- | --- | --- | --- |
-| Assault rifle | `AR-4` | 24 | 30 | 1.8× | 640 | 30 |
-| SMG | `SM-Vector` | 17 | 22 | 1.4× | 900 | 35 |
-| DMR | `DMR-Lance` | 42 | 60 | 2.2× | 280 | 20 |
-| Shotgun | `SG-12` | 11 × 8 | 14 × 8 | 1.3× | 90 | 6 |
-| Pistol | `P-Side` | 26 | 24 | 1.6× | 380 | 15 |
+| Assault rifle | `AR-4` | 12 | 16 | 1.8× | 640 | 30 |
+| SMG | `SM-Vector` | 9 | 11 | 1.4× | 900 | 35 |
+| DMR | `DMR-Lance` | 26 | 34 | 2.2× | 280 | 20 |
+| Shotgun | `SG-12` | 11 × 8 | 13 × 8 | 1.3× | 90 | 6 |
+| Pistol | `P-Side` | 20 | 26 | 1.6× | 380 | 15 |
 | Melee | — | 45 | 0 | — | — | — |
+
+> **Revised after measurement.** The first draft used body damage 24/17/42. The
+> harness (`scripts/ttk.ts`) showed that put the AR-4 at a 0.77 s base TTK, which
+> is twitch, not tactical. Damage was scaled down until the measured TTK landed
+> in the bands below. The numbers above are measured, not estimated.
 
 ### TTK targets
 
-| Engagement | Target TTK | Notes |
-| --- | --- | --- |
-| Close, unarmoured, SMG vs unarmoured | ~1.0–1.4s | Aggression is rewarded at knife range |
-| Mid, both armoured, AR vs AR | ~2.5–3.5s | The "baseline duel" |
-| Mid, one armoured one not | ~1.8–2.2s | Armour advantage matters |
-| Long range, DMR vs armoured | ~1.6–2.2s | DMR is lethal but slow to land |
+| Engagement | Target TTK | Measured | Notes |
+| --- | --- | --- | --- |
+| Close, unarmoured, SMG vs unarmoured | ~1.0–1.4s | **1.34 s** | Aggression is rewarded at knife range |
+| Mid, both armoured, AR vs AR | ~2.5–3.5s | **3.21 s** | The "baseline duel" |
+| Long range, DMR vs armoured | ~1.6–2.2s | **3.07 s** (mid) | DMR is lethal but slow to land |
+
+**How TTK is measured.** "TTK" is meaningless without a hit rate: an AR that
+kills in 0.8 s of perfect fire is a 3.2 s fight at a 35% mid-range hit rate.
+Targets are therefore stated as **effective TTK** — base TTK divided by the hit
+rate for the range band (close 55%, mid 35%, long 22%). The harness reports both
+numbers, and `scripts/acceptance.ts` fails the build if the SMG and AR bands
+drift out of range.
 
 The key invariant: **a first-shot advantage should decide a mid-range duel**, but a
 *positioning* advantage (high ground, cover, crossfire) should beat a first-shot

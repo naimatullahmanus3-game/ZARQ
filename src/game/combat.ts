@@ -19,6 +19,8 @@ export function applyDamage(
   amount: number,
   headshot: boolean,
   armourDamage: number,
+  /** Match time in seconds, so replays stay deterministic. */
+  now = 0,
 ): DamageResult {
   if (!target.alive) {
     return { applied: false, toHealth: 0, toArmour: 0, killed: false, headshot };
@@ -36,7 +38,7 @@ export function applyDamage(
   }
 
   target.health.hp -= hpDamage;
-  target.health.lastDamageAt = performance.now();
+  target.health.lastDamageAt = now;
   if (target.health.bleed > 0) target.health.bleed = Math.max(0, target.health.bleed - hpDamage * 0.5);
 
   const killed = target.health.hp <= 0;
@@ -65,8 +67,8 @@ export function spawnLoot({ rng, obstacles, count }: LootSpawnContext): LootItem
 
   while (items.length < count && guard < count * 40) {
     guard += 1;
-    const x = rng.range(-230, 230);
-    const z = rng.range(-230, 230);
+    const x = rng.range(-740, 740);
+    const z = rng.range(-740, 740);
     // Reject spawn points inside geometry.
     let blocked = false;
     for (const o of obstacles) {

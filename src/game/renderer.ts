@@ -287,8 +287,12 @@ export class Renderer {
   }
 
   updateCamera(match: Match, thirdPerson: boolean): void {
+    // Spectator mode: after the player dies, follow a surviving bot but keep
+    // the mouse-driven look so the player can still observe the endgame.
     const p = match.player;
-    const eye = p.y + (p.crouching ? 1.0 : 1.62);
+    const spectating = !p.alive;
+    const focus = spectating ? (match.aliveEntities[0] ?? p) : p;
+    const eye = focus.y + (focus.crouching ? 1.0 : 1.62);
     const dir = new THREE.Vector3(
       Math.sin(p.yaw) * Math.cos(p.pitch),
       Math.sin(p.pitch),
@@ -296,17 +300,17 @@ export class Renderer {
     );
     if (thirdPerson) {
       const back = dir.clone().multiplyScalar(-3.4);
-      this.camera.position.set(p.x + back.x, eye + back.y + 0.4, p.z + back.z);
+      this.camera.position.set(focus.x + back.x, eye + back.y + 0.4, focus.z + back.z);
     } else {
-      this.camera.position.set(p.x, eye, p.z);
+      this.camera.position.set(focus.x, eye, focus.z);
     }
     this.camera.lookAt(
       this.camera.position.x + dir.x,
       this.camera.position.y + dir.y,
       this.camera.position.z + dir.z,
     );
-    this.sun.position.set(p.x + 90, 160, p.z + 70);
-    this.sun.target.position.set(p.x, 0, p.z);
+    this.sun.position.set(focus.x + 90, 160, focus.z + 70);
+    this.sun.target.position.set(focus.x, 0, focus.z);
   }
 
   render(): void {

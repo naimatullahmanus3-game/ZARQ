@@ -43,18 +43,26 @@ safe pockets inside the final ring, which is where tactical BR fun lives.
 
 ### Timing and damage
 
-| Step | Warning (white outline shown) | Wait | Shrink (fast move) | Damage per second (outside) |
-| --- | --- | --- | --- | --- |
-| 1 | 45s | 60s | 120s | 0.4 |
-| 2 | 40s | 50s | 100s | 0.6 |
-| 3 | 35s | 45s | 90s | 0.8 |
-| 4 | 30s | 40s | 75s | 1.2 |
-| 5 | 25s | 35s | 60s | 1.8 |
-| 6 | 20s | 30s | 50s | 2.5 |
-| 7 | 15s | 25s | 40s | 3.5 |
-| 8 (endgame) | 10s | 20s | 30s | 6.0 |
+| Step | Warning (white outline shown) | Wait | Shrink (fast move) | Damage per second (outside) | Target radius |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 45s | 65s | 170s | 0.4 | 72% of map |
+| 2 | 40s | 60s | 145s | 0.6 | 58% of map |
+| 3 | 35s | 55s | 125s | 0.8 | 47% of map |
+| 4 | 30s | 50s | 110s | 1.2 | 38% of map |
+| 5 | 25s | 45s | 95s | 1.8 | 30% of map |
+| 6 | 20s | 40s | 80s | 2.5 | 24% of map |
+| 7 | 15s | 35s | 70s | 3.5 | 16% of map |
+| 8 (endgame) | 10s | 30s | 55s | 6.0 | 6% of map |
 
-Total zone duration ≈ 16:40 plus the drop and end buffer → 22 minute match. Good.
+Total zone duration = 20:30, plus a 0:12 drop → a ~21-minute match, matching the
+22-minute target. The prototype measures **17.5 min average** across eight
+headless matches, because matches end when the last player dies rather than when
+the zone closes — which is correct behaviour.
+
+**Target radii are absolute, not proportional.** A proportional cut compounds:
+eight 30% reductions leave 5% of the map, which makes the endgame a duffel bag.
+Scaling to an explicit radius per step keeps the pacing readable and matches the
+phase table above.
 
 **Design note:** the "wait" period is where the game is actually decided. The wait is
 long enough to make a rotation decision, and short enough that stalling is punished.

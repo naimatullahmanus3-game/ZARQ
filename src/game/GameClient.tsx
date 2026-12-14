@@ -14,6 +14,7 @@ interface HudState {
   mag: number;
   reserve: number;
   weapon: string;
+  reloading: boolean;
   alive: boolean;
   kills: number;
   remaining: number;
@@ -23,6 +24,10 @@ interface HudState {
   weather: string;
   prompt: string;
   zoneDamage: number;
+  dropPhase: boolean;
+  dropOptions: string[];
+  selectedDrop: boolean;
+  dropIndex: number;
 }
 
 const EMPTY_HUD: HudState = {
@@ -32,6 +37,7 @@ const EMPTY_HUD: HudState = {
   mag: 30,
   reserve: 90,
   weapon: "AR-4",
+  reloading: false,
   alive: true,
   kills: 0,
   remaining: 16,
@@ -41,6 +47,10 @@ const EMPTY_HUD: HudState = {
   weather: "Clear",
   prompt: "",
   zoneDamage: 0.4,
+  dropPhase: true,
+  dropOptions: [],
+  selectedDrop: false,
+  dropIndex: 0,
 };
 
 export default function GameClient() {
@@ -117,6 +127,9 @@ export default function GameClient() {
       if (e.code === "KeyR") match.playerInput.reload = true;
       if (e.code === "KeyF") match.playerInput.interact = true;
       if (e.code === "F3") setDebug((d) => !d);
+      if (e.code === "Digit1") match.selectDrop(0);
+      if (e.code === "Digit2") match.selectDrop(1);
+      if (e.code === "Digit3") match.selectDrop(2);
     };
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
@@ -220,16 +233,21 @@ export default function GameClient() {
         ammo: weapon?.ammo ?? 0,
         mag: weapon?.def.mag ?? 30,
         reserve: weapon?.reserve ?? 0,
+        reloading: (weapon?.reloading ?? 0) > 0,
         weapon: weapon?.def.name ?? "-",
         alive: p.alive,
         kills: p.kills,
         remaining: match.aliveEntities.length,
-        clock: match.clock,
+        clock: match.matchClock,
         zonePhase: match.zone.phase === "shrinking" ? "Shrinking" : match.zone.isFinal ? "Final" : "Waiting",
         zoneSeconds: Math.round(match.zone.secondsRemaining),
         weather: match.weather.label,
         prompt: match.lootInReach ? "F — pick up" : "",
         zoneDamage: match.zone.damage,
+        dropPhase: match.phase === "drop",
+        dropOptions: match.dropOptions.map((o) => o.label),
+        selectedDrop: match.dropSelected,
+        dropIndex: match.dropIndex,
       });
       if (debug) {
         const lines: string[] = [];
@@ -321,6 +339,27 @@ export default function GameClient() {
       {started && !result && (
         <>
           <Crosshair hit={hitmarker} />
+          {hud.dropPhase && (
+            <div className="pointer-events-none absolute inset-x-0 top-1/4 flex flex-col items-center gap-2">
+              <div className="text-xs uppercase tracking-widest text-zinc-300">
+                Select drop — 1 / 2 / 3
+              </div>
+              <div className="flex gap-3">
+                {hud.dropOptions.map((label, i) => (
+                  <div
+                    key={label}
+                    className={`rounded border px-4 py-2 text-sm ${
+                      hud.selectedDrop && i === hud.dropIndex
+                        ? "border-emerald-400 bg-emerald-500/20 text-emerald-200"
+                        : "border-zinc-700 bg-black/60 text-zinc-400"
+                    }`}
+                  >
+                    {i + 1} — {label}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="pointer-events-none absolute inset-0">
             <HudOverlay hud={hud} killFeed={killFeed} damageArcs={damageArcs} />
             <Minimap match={matchRef.current} />
@@ -441,9 +480,10 @@ function HudOverlay({
       <div className="absolute bottom-6 right-6 text-right">
         <div className="text-[11px] uppercase tracking-widest text-zinc-500">{hud.weapon}</div>
         <div className="tabular-nums text-2xl font-semibold text-white">
-          {hud.ammo}
+          {hud.reloading ? "…" : hud.ammo}
           <span className="text-sm text-zinc-500"> / {hud.reserve}</span>
         </div>
+        {hud.reloading && <div className="text-[11px] uppercase tracking-widest text-amber-300">Reloading</div>}
         {hud.prompt && <div className="mt-1 text-xs text-amber-300">{hud.prompt}</div>}
       </div>
 
@@ -514,12 +554,13 @@ function Minimap({ match }: { match: Match | null }) {
         ctx.stroke();
       }
 
-      // Enemies the player has perceived (never a wallhack).
+      // Enemies the PLAYER has perceived — never the bot's view of the player,
+      // which would be a wallhack.
       ctx.fillStyle = "#ff5c6c";
-      for (const bot of match.bots) {
-        const contact = bot.brain.contacts.get(match.player.id);
-        if (!contact) continue;
-        ctx.fillRect(toX(bot.position.x) - 1.6, toZ(bot.position.z) - 1.6, 3.2, 3.2);
+      for (const [id, contact] of match.playerContacts) {
+        const target = match.entities.find((e) => e.id === id);
+        if (!target || !target.alive) continue;
+        ctx.fillRect(toX(contact.x) - 1.6, toZ(contact.z) - 1.6, 3.2, 3.2);
       }
 
       // Player.

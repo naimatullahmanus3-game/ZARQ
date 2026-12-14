@@ -103,12 +103,12 @@ export class BotBrain {
       if (d > PERCEPTION.viewRange) continue;
       const angle = Math.atan2(dx, -dz);
       const off = Math.abs(angleDelta(this.entity.yaw, angle));
-      // Periphery widens the further away the target is.
       const allowedFov = PERCEPTION.fov + Math.min(Math.PI / 2, d / PERCEPTION.viewRange) * 0.8;
-      if (off > allowedFov) continue;
       if (!hasLineOfSight(this.entity.x, eyeY, this.entity.z, other.x, other.y + 1.1, other.z, boxes)) continue;
 
-      const confidence = clamp(1 - off / allowedFov, 0.3, 1);
+      // Peripheral awareness: something in clear line of sight is always
+      // perceived, but a target outside the cone is much less certain.
+      const confidence = off > allowedFov ? 0.25 : clamp(1 - off / allowedFov, 0.3, 1);
       this.contacts.set(other.id, { entityId: other.id, x: other.x, z: other.z, confidence, seenAt: now });
       if (this.targetId === null || confidence > this.targetConfidence) {
         this.targetId = other.id;
@@ -140,10 +140,11 @@ export class BotBrain {
 
   /** Aim point with a human-like error model (never a perfect lock). */
   aimAt(targetX: number, targetY: number, targetZ: number, dt: number): { yaw: number; pitch: number } {
-    const acquisition = 0.35 + (1 - this.skill) * 0.55;
+    const acquisition = 0.3 + (1 - this.skill) * 0.45;
     this.aimSettle = Math.min(1, this.aimSettle + dt / acquisition);
-    const floor = 0.03 + (1 - this.skill) * 0.09;
-    const error = floor + (1 - this.aimSettle) * 0.12;
+    // Error floor in radians: a settled bot still misses, but not by much.
+    const floor = 0.012 + (1 - this.skill) * 0.045;
+    const error = floor + (1 - this.aimSettle) * 0.07;
 
     const desiredYaw = Math.atan2(targetX - this.entity.x, -(targetZ - this.entity.z));
     const desiredPitch = Math.atan2(targetY - (this.entity.y + 1.5), Math.hypot(targetX - this.entity.x, targetZ - this.entity.z));
