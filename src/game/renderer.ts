@@ -13,6 +13,8 @@ const MATERIAL_COLORS: Record<string, number> = {
   foliage: 0x4e6b45,
 };
 
+const SQUAD_COLORS = [0x4f8ff0, 0x39c07a, 0xf0a44f, 0xb06ff0, 0xf05f7a];
+
 export class Renderer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -139,7 +141,7 @@ export class Renderer {
         group = new THREE.Group();
         const body = new THREE.Mesh(
           new THREE.CapsuleGeometry(0.34, 0.9, 4, 10),
-          new THREE.MeshStandardMaterial({ color: entity.kind === "player" ? 0x2f6f4f : 0x8a4b3a, roughness: 0.8 }),
+          new THREE.MeshStandardMaterial({ color: 0x8a4b3a, roughness: 0.8 }),
         );
         body.position.y = 1.0;
         body.castShadow = true;
@@ -151,13 +153,74 @@ export class Renderer {
         head.castShadow = true;
         group.add(body);
         group.add(head);
+        // A small light so squad members read as a team at a glance.
+        const marker = new THREE.Mesh(
+          new THREE.SphereGeometry(0.09, 8, 6),
+          new THREE.MeshBasicMaterial({ color: 0xffffff }),
+        );
+        marker.position.y = 2.1;
+        group.add(marker);
         this.scene.add(group);
         this.entityMeshes.set(entity.id, group);
+      }
+      const squad = match.squads.find((s) => s.isMember(entity.id));
+      const marker = group.children[2] as THREE.Mesh;
+      const body = group.children[0] as THREE.Mesh;
+      if (entity.kind === "player") {
+        (body.material as THREE.MeshStandardMaterial).color.setHex(0x2f6f4f);
+        marker.visible = false;
+      } else if (squad) {
+        (body.material as THREE.MeshStandardMaterial).color.setHex(SQUAD_COLORS[squad.id % SQUAD_COLORS.length]);
+        (marker.material as THREE.MeshBasicMaterial).color.setHex(SQUAD_COLORS[squad.id % SQUAD_COLORS.length]);
+        marker.visible = true;
+      } else {
+        (body.material as THREE.MeshStandardMaterial).color.setHex(0x8a4b3a);
+        marker.visible = false;
       }
       group.position.set(entity.x, entity.y, entity.z);
       group.rotation.y = entity.yaw;
     }
   }
+
+  /** Storm cells: a red area of denial that anyone can see coming. */
+  syncStorm(match: Match): void {
+    const cells = match.storm.cells;
+    const seen = new Set<number>();
+    for (const cell of cells) {
+      seen.add(cell.id);
+      let mesh = this.stormMeshes.get(cell.id);
+      if (!mesh) {
+        mesh = new THREE.Mesh(
+          new THREE.CircleGeometry(1, 40),
+          new THREE.MeshBasicMaterial({
+            color: 0xff4d6d,
+            transparent: true,
+            opacity: 0.22,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+          }),
+        );
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.y = 0.08;
+        this.scene.add(mesh);
+        this.stormMeshes.set(cell.id, mesh);
+      }
+      mesh.scale.setScalar(cell.radius);
+      mesh.position.x = cell.x;
+      mesh.position.z = cell.z;
+      const material = mesh.material as THREE.MeshBasicMaterial;
+      material.opacity = 0.16 + Math.min(0.2, cell.age / cell.life) * 0.5;
+    }
+    for (const [id, mesh] of this.stormMeshes) {
+      if (!seen.has(id)) {
+        this.scene.remove(mesh);
+        mesh.geometry.dispose();
+        this.stormMeshes.delete(id);
+      }
+    }
+  }
+
+  private stormMeshes = new Map<number, THREE.Mesh>();
 
   syncLoot(loot: LootItem[]): void {
     const seen = new Set<number>();

@@ -1,4 +1,5 @@
 import { RNG, angleDelta, clamp, damp, dist2D, dist3D } from "./core";
+import { PERCEPTION_CONFIG } from "./balance";
 import { hasLineOfSight } from "./map";
 import type { Box, Entity } from "./types";
 
@@ -31,7 +32,11 @@ export interface PerceptionConfig {
   hearing: number;
 }
 
-export const PERCEPTION: PerceptionConfig = { fov: Math.PI * (100 / 180), viewRange: 120, hearing: 12 };
+export const PERCEPTION: PerceptionConfig = {
+  fov: Math.PI * (PERCEPTION_CONFIG.fovDeg / 180),
+  viewRange: PERCEPTION_CONFIG.viewRange,
+  hearing: PERCEPTION_CONFIG.hearing,
+};
 
 export function newPlayerModel(): PlayerModel {
   return { preferredRange: 30, aggression: 0.5, skill: 0.5, discipline: 0.5, engagements: 0, closeEngagements: 0 };
@@ -93,10 +98,17 @@ export class BotBrain {
   }
 
   /** Vision update: only entities actually perceived create contacts. */
-  perceive(entities: Entity[], boxes: Box[], now: number): void {
+  perceive(
+    entities: Entity[],
+    boxes: Box[],
+    now: number,
+    /** Entities that should never become contacts (e.g. squadmates). */
+    skip?: (entityId: number) => boolean,
+  ): void {
     const eyeY = this.entity.y + 1.55;
     for (const other of entities) {
       if (!other.alive || other.id === this.entity.id) continue;
+      if (skip?.(other.id)) continue;
       const dx = other.x - this.entity.x;
       const dz = other.z - this.entity.z;
       const d = Math.hypot(dx, dz);

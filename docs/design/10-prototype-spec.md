@@ -59,9 +59,9 @@ per frame).
 | --- | --- |
 | S1 | Third-person camera toggle (to validate the FPP/TPP balance claim) |
 | S2 | Second weapon class (SMG) |
-| S3 | Squad mode with 3 bots (duo/squad feel validation) |
-| S4 | Storm/lightning event |
-| S5 | VYORA-style clip detection → downloadable clip (web) to validate the highlight pipeline |
+| S3 | Squad mode with 3 bots (duo/squad feel validation) — **built** |
+| S4 | Storm/lightning event — **built** (storm cells) |
+| S5 | VYORA-style clip detection → downloadable clip (web) to validate the highlight pipeline — **built** (rule-based detector) |
 
 ### Explicitly out of scope for the slice
 

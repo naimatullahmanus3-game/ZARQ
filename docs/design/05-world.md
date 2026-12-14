@@ -51,6 +51,19 @@ Full dynamic map mutation is expensive. v1 ships **two** mutation systems only:
 **v2 candidate:** zone-front migration (structures on the next polygon edge become
   more valuable), destructible cover, and dynamic path hazards.
 
+**C. Storm cells (prototype implementation).** A storm cell is a *published,
+scheduled* area of denial: the schedule (time and position of every cell) is
+generated from the match seed at match start, so a storm is a planning input
+rather than a random slap. Each cell expands from a point, drifts, and damages
+anything inside it (1.2/s, ramping to 1.8/s over its 40 s life, 110 m radius).
+Bots leave a cell when they enter it and start moving away when a cell forms
+within 45 m. The player gets the same information: a HUD warning inside 60 m
+and a marked area on the minimap.
+
+Measured effect (seed 909): cells spawn on schedule, damage applies inside,
+bots evacuate. The cell is a *displacement* tool — it pushes a fight to
+another location — not a second zone.
+
 ## Weather system
 
 Dynamic weather is a *tactical* system, not decoration. Each weather type changes:

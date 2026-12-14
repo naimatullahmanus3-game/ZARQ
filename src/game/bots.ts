@@ -1,5 +1,5 @@
 import { RNG, angleDelta, clamp, damp, dist2D } from "./core";
-import { BotBrain, PERCEPTION, type MatchModel, type SoundEvent } from "./ai";
+import { BotBrain, PERCEPTION, type Contact, type MatchModel, type SoundEvent } from "./ai";
 import {
   canSee,
   moveEntity,
@@ -10,15 +10,26 @@ import {
 } from "./entity";
 import { WEAPONS } from "./content";
 import type { Box, Entity, LootItem, WeaponDef, WeaponState } from "./types";
+import type { Storm } from "./storm";
+import type { Squad } from "./squad";
 import type { Zone } from "./zone";
 
-export type BotState = "SEEK_ZONE" | "ENGAGE" | "FLANK" | "RETREAT" | "LOOT" | "ROTATE" | "OBJECTIVE";
+export type BotState =
+  | "SEEK_ZONE"
+  | "EVADE"
+  | "ENGAGE"
+  | "FLANK"
+  | "RETREAT"
+  | "LOOT"
+  | "ROTATE"
+  | "OBJECTIVE";
 
 export interface BotContext {
   /** False during the drop phase: bots move and loot but do not fight. */
   combatEnabled: boolean;
   boxes: Box[];
   zone: Zone;
+  storm: Storm;
   entities: Entity[];
   loot: LootItem[];
   objective: { x: number; z: number } | null;
@@ -55,6 +66,8 @@ export class BotController {
   private dealtDamage = 0;
   private tookDamage = 0;
   lastEngagementDistance = 30;
+  /** Squad membership, if any. Squads share perception and split roles. */
+  squad: Squad | null = null;
 
   constructor(entity: Entity, seed: number, skill: number, name: string) {
     this.brain = new BotBrain(entity, seed, skill);
@@ -106,6 +119,7 @@ export class BotController {
     this.brain.lostTargetFor += dt;
 
     const zoneSafe = ctx.zone.contains(e.x, e.z);
+    const stormClearance = ctx.storm.clearance(e.x, e.z);
     let threat = this.findThreat(ctx);
 
     // Acquire nearby loot while unthreatened. Ammunition takes priority when
@@ -118,8 +132,17 @@ export class BotController {
     }
 
     // Priority 1: never die to the zone.
+    // Priority 2: never stand in a storm cell — it is the fastest way to die.
     if (!zoneSafe) {
       this.state = "SEEK_ZONE";
+    } else if (stormClearance < 0) {
+      this.state = "EVADE";
+      threat = null;
+    } else if (stormClearance < 45 && this.rng.chance(0.5)) {
+      // A cell is forming nearby: start moving away before it lands rather
+      // than waiting for the damage.
+      this.state = "EVADE";
+      threat = null;
     } else if (!ctx.combatEnabled) {
       // During the drop phase nobody shoots.
       this.state = this.lootTarget && !this.lootTarget.taken ? "LOOT" : "ROTATE";
@@ -147,6 +170,9 @@ export class BotController {
     switch (this.state) {
       case "SEEK_ZONE":
         this.doSeekZone(ctx);
+        break;
+      case "EVADE":
+        this.doEvade(ctx);
         break;
       case "ENGAGE":
         this.doEngage(ctx, threat);
@@ -202,12 +228,21 @@ export class BotController {
 
     for (const other of ctx.entities) {
       if (!other.alive || other.id === e.id) continue;
-      const contact = this.brain.contacts.get(other.id);
-      const d = dist2D(e.x, e.z, other.x, other.z);
-      // Only a perceived target can be engaged — this is the fairness contract.
+      // Squadmates are allies. They are never valid targets.
+      if (this.squad?.isMember(other.id)) continue;
+      // Only a perceived target can be engaged — this is the fairness
+      // contract. A squad radio contact counts: some member of the squad
+      // actually saw this enemy, so the knowledge is earned, not invented.
+      const personal = this.brain.contacts.get(other.id);
+      const radio = this.squad?.radioContact(other.id);
+      const contact = personal ?? radio;
       if (!contact) continue;
+      // Radio knowledge is shared but not acted on from far away: a squadmate
+      // calling "contact at the containers" is a hint, not a teleport order.
+      if (!personal && dist2D(e.x, e.z, other.x, other.z) > 70) continue;
+      const d = dist2D(e.x, e.z, other.x, other.z);
       const visible = d <= range && canSee(e, other, ctx.boxes);
-      const stale = ctx.time * 1000 - contact.seenAt > 4000;
+      const stale = now - contact.seenAt > 4000;
       if (!visible && stale) continue;
       if (!visible && d > range * 1.4) continue;
       const score = (visible ? 1000 : contact.confidence * 500) - d;
@@ -216,12 +251,30 @@ export class BotController {
         best = other;
       }
     }
-    void now;
     return best;
+  }
+
+  /** True if this bot or its squad has perceived the given enemy. */
+  private knowsTarget(targetId: number): boolean {
+    if (this.brain.contacts.has(targetId)) return true;
+    return this.squad?.radioContact(targetId) !== undefined;
+  }
+
+  /** True if this bot is not the squad's point man on the current contact. */
+  private squadHoldsFire(targetId: number): boolean {
+    const squad = this.squad;
+    if (!squad) return false;
+    if (squad.focusId !== targetId) return false;
+    if (squad.pointId === null) return false;
+    return squad.pointId !== this.entity.id;
   }
 
   private shouldFlank(ctx: BotContext, threat: Entity): boolean {
     if (!threat) return false;
+    // Squad play: one member takes the point, the rest take the flanks.
+    if (this.squad && this.squad.focusId === threat.id) {
+      return this.squad.pointId !== null && this.squad.pointId !== this.entity.id;
+    }
     const model = this.brain.model;
     // Campers get flanked; aggressive players get met head-on.
     if (this.brain.playerCamper && this.brain.skill > 0.3) return true;
@@ -288,15 +341,59 @@ export class BotController {
   }
 
   private doRotate(ctx: BotContext): void {
-    const e = this.entity;
     if (this.repathTimer <= 0) {
       this.repathTimer = 2.5;
+      // Squads stick together: drift toward the squad before scattering.
+      const anchor = this.squadAnchor(ctx);
+      if (anchor) {
+        this.targetX = anchor.x;
+        this.targetZ = anchor.z;
+        return;
+      }
       const centre = ctx.zone.centroid();
       const a = this.rng.range(0, Math.PI * 2);
       const r = this.rng.range(20, 90);
       this.targetX = centre.x + Math.cos(a) * r;
       this.targetZ = centre.z + Math.sin(a) * r;
     }
+  }
+
+  /**
+   * Where this bot should regroup with its squad: the centroid of its living
+   * squadmates, but only once it has drifted too far away.
+   */
+  private squadAnchor(ctx: BotContext): { x: number; z: number } | null {
+    if (!this.squad) return null;
+    let sx = 0;
+    let sz = 0;
+    let count = 0;
+    for (const other of ctx.entities) {
+      if (!other.alive || !this.squad.isMember(other.id)) continue;
+      sx += other.x;
+      sz += other.z;
+      count += 1;
+    }
+    if (count < 2) return null;
+    const cx = sx / count;
+    const cz = sz / count;
+    const distance = dist2D(this.entity.x, this.entity.z, cx, cz);
+    if (distance < 90) return null;
+    return { x: cx, z: cz };
+  }
+
+  /** Run away from the nearest storm cell. */
+  private doEvade(ctx: BotContext): void {
+    const e = this.entity;
+    const cell = ctx.storm.nearestCell(e.x, e.z);
+    if (!cell) {
+      this.state = "ROTATE";
+      return;
+    }
+    const dx = e.x - cell.x;
+    const dz = e.z - cell.z;
+    const len = Math.hypot(dx, dz) || 1;
+    this.targetX = e.x + (dx / len) * 40;
+    this.targetZ = e.z + (dz / len) * 40;
   }
 
   private doLoot(ctx: BotContext): void {
@@ -457,7 +554,9 @@ export class BotController {
     }
     if (this.flankTimer <= 0) {
       this.flankTimer = 3.5;
-      const side = this.brain.flankSide;
+      // Squads flank from a chosen side so they converge instead of
+      // circling from both directions at once.
+      const side = this.squad?.flankSide ?? this.brain.flankSide;
       const ang = Math.atan2(threat.x - e.x, -(threat.z - e.z)) + (side * Math.PI) / 2.2;
       const r = 26;
       this.targetX = threat.x + Math.sin(ang) * r;
@@ -505,6 +604,10 @@ export class BotController {
     if (d > weapon.def.range) return;
     if (weapon.ammo <= 0) return;
     if (this.fireCooldown > 0) return;
+    // Squad discipline: only the point man shoots while the squad is working
+    // a contact. The others are setting the flank. Without this, a squad
+    // focus-fires and the match collapses to a four-minute blob fight.
+    if (this.squadHoldsFire(threat.id)) return;
 
     const suppressed = e.health.hp < 45;
     if (!this.brain.wantsToFire(dt, suppressed)) return;
@@ -527,9 +630,17 @@ export class BotController {
 
     const result = resolveShot(e, dx, dy, dz, ctx.entities, ctx.boxes, weapon.def.range);
     if (result.hit && result.target) {
-      // Fairness contract: never damage a target that was not perceived. If
-      // the round would catch someone the bot has not seen, it holds fire.
-      if (!this.brain.contacts.has(result.target.id)) {
+      // Squadmates are never shot: friendly fire inside a squad is not a
+      // mechanic anyone wants. This is not a fairness violation — the bot
+      // knew exactly who it was shooting at.
+      if (this.squad?.isMember(result.target.id)) {
+        weapon.ammo += 1;
+        return;
+      }
+      // Fairness contract: never damage a target that neither this bot nor its
+      // squad has perceived. If the round would catch someone nobody has seen,
+      // it holds fire.
+      if (!this.knowsTarget(result.target.id)) {
         this.fairnessViolations += 1;
         weapon.ammo += 1;
         return;
@@ -559,7 +670,17 @@ export class BotController {
   }
 
   perceive(ctx: BotContext): void {
-    this.brain.perceive(ctx.entities, ctx.boxes, ctx.time);
+    this.brain.perceive(ctx.entities, ctx.boxes, ctx.time, (id) => this.squad?.isMember(id) ?? false);
+    // Squadmates never become contacts — they are allies. Everything the bot
+    // sees about enemies goes onto the squad radio.
+    if (this.squad) {
+      const enemies = new Map<number, Contact>();
+      for (const [id, contact] of this.brain.contacts) {
+        if (this.squad.isMember(id)) continue;
+        enemies.set(id, contact);
+      }
+      this.squad.publish(enemies, this.entity.id, ctx.time * 1000);
+    }
   }
 }
 

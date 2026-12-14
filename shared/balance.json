@@ -1,0 +1,144 @@
+{
+  "version": 2,
+  "note": "Single source of truth for balance. The web prototype and the Godot build read the same numbers.",
+  "map": {
+    "size": 1600,
+    "lootCount": 420
+  },
+  "match": {
+    "botCount": 15,
+    "matchSeconds": 1320,
+    "dropSeconds": 12,
+    "skillBands": [
+      { "count": 4, "skill": 0.32 },
+      { "count": 6, "skill": 0.48 },
+      { "count": 5, "skill": 0.62 }
+    ]
+  },
+  "zone": {
+    "steps": [
+      { "wait": 65, "shrink": 170, "damage": 0.4 },
+      { "wait": 60, "shrink": 145, "damage": 0.6 },
+      { "wait": 55, "shrink": 125, "damage": 0.8 },
+      { "wait": 50, "shrink": 110, "damage": 1.2 },
+      { "wait": 45, "shrink": 95, "damage": 1.8 },
+      { "wait": 40, "shrink": 80, "damage": 2.5 },
+      { "wait": 35, "shrink": 70, "damage": 3.5 },
+      { "wait": 30, "shrink": 55, "damage": 6.0 }
+    ],
+    "targetScale": [0.72, 0.58, 0.47, 0.38, 0.3, 0.24, 0.16, 0.06]
+  },
+  "perception": {
+    "fovDeg": 100,
+    "viewRange": 120,
+    "hearing": 12
+  },
+  "squad": {
+    "size": 3,
+    "cohesionRadius": 60,
+    "radioRange": 200,
+    "spawnRadius": 45
+  },
+  "storm": {
+    "firstStrikeAt": 420,
+    "interval": 260,
+    "radius": 110,
+    "radiusGrowth": 8,
+    "damagePerSecond": 1.2,
+    "damageRamp": 0.5,
+    "lifetime": 40,
+    "driftSpeed": 7
+  },
+  "weapons": {
+    "AR-4": {
+      "id": "AR-4",
+      "name": "AR-4",
+      "class": "rifle",
+      "bodyDamage": 12,
+      "armourDamage": 16,
+      "headMultiplier": 1.8,
+      "rpm": 640,
+      "mag": 30,
+      "reloadTime": 2.4,
+      "pellets": 1,
+      "spreadBase": 0.35,
+      "spreadMax": 3.2,
+      "spreadPerShot": 0.42,
+      "recoil": 0.55,
+      "range": 220,
+      "falloffStart": 55
+    },
+    "SM-Vector": {
+      "id": "SM-Vector",
+      "name": "SM-Vector",
+      "class": "smg",
+      "bodyDamage": 9,
+      "armourDamage": 11,
+      "headMultiplier": 1.4,
+      "rpm": 900,
+      "mag": 35,
+      "reloadTime": 2.0,
+      "pellets": 1,
+      "spreadBase": 0.6,
+      "spreadMax": 4.4,
+      "spreadPerShot": 0.34,
+      "recoil": 0.36,
+      "range": 90,
+      "falloffStart": 22
+    },
+    "DMR-Lance": {
+      "id": "DMR-Lance",
+      "name": "DMR-Lance",
+      "class": "dmr",
+      "bodyDamage": 26,
+      "armourDamage": 34,
+      "headMultiplier": 2.2,
+      "rpm": 280,
+      "mag": 20,
+      "reloadTime": 2.8,
+      "pellets": 1,
+      "spreadBase": 0.12,
+      "spreadMax": 1.6,
+      "spreadPerShot": 0.9,
+      "recoil": 1.35,
+      "range": 420,
+      "falloffStart": 160
+    },
+    "SG-12": {
+      "id": "SG-12",
+      "name": "SG-12",
+      "class": "shotgun",
+      "bodyDamage": 11,
+      "armourDamage": 13,
+      "headMultiplier": 1.3,
+      "rpm": 90,
+      "mag": 6,
+      "reloadTime": 3.1,
+      "pellets": 8,
+      "spreadBase": 2.4,
+      "spreadMax": 5.5,
+      "spreadPerShot": 0.5,
+      "recoil": 1.6,
+      "range": 30,
+      "falloffStart": 8
+    },
+    "P-Side": {
+      "id": "P-Side",
+      "name": "P-Side",
+      "class": "pistol",
+      "bodyDamage": 20,
+      "armourDamage": 26,
+      "headMultiplier": 1.6,
+      "rpm": 380,
+      "mag": 15,
+      "reloadTime": 1.5,
+      "pellets": 1,
+      "spreadBase": 0.4,
+      "spreadMax": 2.6,
+      "spreadPerShot": 0.5,
+      "recoil": 0.5,
+      "range": 70,
+      "falloffStart": 18
+    }
+  }
+}

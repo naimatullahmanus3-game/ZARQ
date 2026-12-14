@@ -1,4 +1,5 @@
 import { MAP_HALF, RNG, clamp } from "./core";
+import { ZONE_STEPS, ZONE_TARGET_SCALE } from "./balance";
 
 export interface ZoneStep {
   wait: number;
@@ -6,22 +7,13 @@ export interface ZoneStep {
   damage: number;
 }
 
-export const ZONE_STEPS: ZoneStep[] = [
-  { wait: 65, shrink: 170, damage: 0.4 },
-  { wait: 60, shrink: 145, damage: 0.6 },
-  { wait: 55, shrink: 125, damage: 0.8 },
-  { wait: 50, shrink: 110, damage: 1.2 },
-  { wait: 45, shrink: 95, damage: 1.8 },
-  { wait: 40, shrink: 80, damage: 2.5 },
-  { wait: 35, shrink: 70, damage: 3.5 },
-  { wait: 30, shrink: 55, damage: 6.0 },
-];
+export { ZONE_STEPS };
 
 /** Total zone timeline in seconds (waits + shrinks). */
 export const ZONE_TOTAL = ZONE_STEPS.reduce((sum, s) => sum + s.wait + s.shrink, 0);
 
 /** Target zone radius per step, as a fraction of the map radius. */
-const TARGET_SCALE = [0.72, 0.58, 0.47, 0.38, 0.3, 0.24, 0.16, 0.06];
+const TARGET_SCALE = ZONE_TARGET_SCALE;
 
 export interface ZoneVertex {
   x: number;

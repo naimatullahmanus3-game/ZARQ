@@ -7,11 +7,11 @@ const pillars = [
   },
   {
     title: "The world participates",
-    body: "Weather, time of day and zone geometry are not decoration. A forecast is published at match start, so the map tells you what it is about to do before you commit to a route.",
+    body: "Weather, time of day, storm cells and zone geometry are not decoration. Forecasts are published at match start, so the map tells you what it is about to do before you commit to a route.",
   },
   {
     title: "Legible adaptive AI",
-    body: "Bots build a model of you — aggression, skill, preferred range, discipline — and change how they engage. They only ever act on what they have actually perceived, so the fight stays fair.",
+    body: "Bots build a model of you — aggression, skill, preferred range, discipline — and change how they engage. They only ever act on what they have actually perceived, and in squad mode they share that over the radio.",
   },
 ];
 
@@ -19,7 +19,7 @@ const facts = [
   { k: "20.5 min", v: "Zone timeline, 8 stages" },
   { k: "1.6 km", v: "Prototype greybox, 3 regions" },
   { k: "16", v: "Player + 15 bots" },
-  { k: "0", v: "Fairness violations measured" },
+  { k: "19/19", v: "Automated acceptance checks" },
 ];
 
 export default function Home() {

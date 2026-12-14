@@ -26,9 +26,9 @@ fixed-step 60 Hz simulation, single-player vs 15 bots.
 | M14 Debug overlay | Done | F3 — seed, zone state, per-bot perception and model |
 | S1 Third-person camera | Done | Tab — used to check the FPP/TPP balance claim |
 | S2 Second weapon class | Done | All 5 classes present |
-| S3 Squad mode | Not built | Deferred to the Godot build |
-| S4 Storm/lightning event | Not built | Deferred |
-| S5 Clip detection | Not built | Deferred to the VYORA integration |
+| S3 Squad mode | Done | Bots in teams of three: shared radio contacts, point/flank roles, no friendly fire, squads dissolve in the final circle. Toggleable on the start screen |
+| S4 Storm/lightning event | Done | Storm cells: published schedule, expanding + drifting area of denial, HUD warning, minimap marker, bots evacuate |
+| S5 Clip detection | Done | Rule-based VYORA detector consuming match events (multi-kill, clutch, objective, long shot, storm runner, victory) |
 
 **Netcode, vehicles, mobile controls, cosmetics, seasons, multi-map:** out of scope,
 as specified.
@@ -42,13 +42,13 @@ Four headless tools, no browser required:
 | `scripts/simtest.ts` | Runs 4 autopilot matches and prints pacing diagnostics |
 | `scripts/ttk.ts` | Measures base and effective TTK for every weapon |
 | `scripts/hitrate.ts` | Instruments bot shot accuracy for a single seeded match |
-| `scripts/acceptance.ts` | 12 automated checks against the design doc + 5 manual checks |
+| `scripts/acceptance.ts` | 19 automated checks against the design doc + 5 manual checks |
+| `scripts/inspect.ts` | Prints the final state of a single seeded match (debugging aid) |
 
 `scripts/acceptance.ts` is the important one — it encodes the numeric targets from
 `03-combat.md` and `08-roadmap.md` as assertions, so a balance change that breaks
 the design intent fails loudly.
-
-### Current status: 12/12 automated checks pass
+### Current status: 19/19 automated checks pass
 
 ```
 PASS  Zone timeline is 20-24 min (A4)
@@ -63,6 +63,13 @@ PASS  AR-4 mid-range effective TTK in the 2.5-3.5s band (03-combat.md)
 PASS  SM-Vector close-range effective TTK in the 1.0-1.4s band (03-combat.md)
 PASS  Match is reproducible from its seed (06-netcode.md seeding)
 PASS  Bots never target a player they have not perceived (04-ai.md fairness)
+PASS  Squad mode resolves with a single winner (squad mode)
+PASS  Squadmates never kill each other (squad mode)
+PASS  Squad radio produces shared contacts (squad mode)
+PASS  Fairness holds in squad mode (04-ai.md fairness)
+PASS  Storm schedule is published in advance (05-world.md)
+PASS  Storm cells spawn and damage what is inside (S4)
+PASS  VYORA clip detector consumes match events (05-world.md)
 ```
 
 ## What the harness caught (these were real bugs, not tuning)
@@ -121,16 +128,16 @@ Bots opened fire while the player was still choosing a drop point. Fixed with a
 
 | Metric | Target | Measured | Source |
 | --- | --- | --- | --- |
-| Match length (avg, 8 seeds) | 20–24 min | **17.5 min** | `acceptance.ts` |
-| Match length (range) | — | 10.8–19.6 min | `acceptance.ts` |
+| Match length (avg, 8 seeds) | 20–24 min | **17.8 min** | `acceptance.ts` |
+| Match length (range) | — | 11.1–19.9 min | `acceptance.ts` |
 | Zone timeline | 20–24 min | **20.5 min** | `zone.ts` |
 | Opening-minute deaths | ≤ 3 | **0–2** | `acceptance.ts` |
-| Deaths by combat vs zone | combat dominant | **112 vs 7** | `acceptance.ts` |
+| Deaths by combat vs zone | combat dominant | **105 vs 15** | `acceptance.ts` |
 | Bot hit rate (mid range) | ~35% | **~25%** | `hitrate.ts` instrumented run |
 | AR-4 effective TTK (mid) | 2.5–3.5 s | **3.21 s** | `ttk.ts` |
 | SM-Vector effective TTK (close) | 1.0–1.4 s | **1.34 s** | `ttk.ts` |
 | Bot fairness violations | 0 | **0** | `acceptance.ts` |
-| Loot items taken per match | — | **~86** of 420 | `acceptance.ts` |
+| Loot items taken per match | — | **~87** of 420 | `acceptance.ts` |
 
 ### The hit-rate gap
 
@@ -140,11 +147,71 @@ ammo starvation were so severe. Raising the aim floor further would make bots
 feel lethal rather than human. The correct fix in the Godot build is better
 target leading and burst discipline, not a smaller error term.
 
+## Increment 2 — squads, storm, clips, shared balance
+
+The second increment added the three deferred should-haves (S3–S5) and moved
+every tuning number into `shared/balance.json`.
+
+### What was added
+
+| Area | What it is |
+| --- | --- |
+| `shared/balance.json` | Single source of truth: weapons, zone steps, perception, squad, storm and match config. The web prototype and the Godot build now read the same file |
+| `src/game/squad.ts` + squad mode | Bots in teams of three: radio contacts, point/flank roles, no friendly fire, squads dissolve in the final circle. Toggleable from the start screen; the free-for-all remains the validated default |
+| `src/game/storm.ts` | Storm cells: a published schedule, expanding and drifting area of denial, HUD warning, minimap marker, bot evacuation |
+| `src/game/clips.ts` | Rule-based VYORA highlight detector consuming match events — multi-kill, clutch, objective, long shot, storm runner, victory — feeding the post-match feed |
+
+### Four more bugs the harness caught
+
+**9. Expired storm cells respawned every tick.** The spawn check compared the
+cell list for a matching position, so once a cell expired it was re-created on
+the next frame, forever. Matches hung. Fixed with an explicit schedule cursor:
+each published strike spawns exactly once.
+
+**10. Squads collapsed the match to four minutes.** Three bots sharing a
+contact focus-fired on the same target, so effective TTK was divided by three
+and every engagement resolved instantly. Two fixes: only the squad's point man
+fires while the squad works a contact (the others reposition), and radio
+contacts are only acted on within 70 m.
+
+**11. Squadmates counted as fairness violations.** The fairness check ran
+before the squadmate check, so every shot that hit a squadmate was logged as
+"fired at a target nobody perceived" — 500,005 phantom violations. The two
+checks were reordered: a bot shooting a squadmate is *not* a violation, because
+it knows exactly who it is shooting.
+
+**12. The storm was a mass killer.** At 2.5 dps with a 55 s life and a 130 m
+radius, the first cell killed most of the lobby by the four-minute mark and
+ended every match. Retuned to 1.2 dps, 40 s, 110 m, and first strike pushed to
+7 minutes.
+
+### A design decision the numbers forced
+
+Squad mode changed the pacing of the *whole* prototype, which is exactly the
+kind of thing a harness is for. Rather than weaken the free-for-all pacing
+target to accommodate squads, squads became an **explicit mode** with their own
+acceptance checks. The validated baseline stays validated; the new mode is
+measured on its own terms.
+
+### New numbers
+
+| Metric | Value | Source |
+| --- | --- | --- |
+| Automated checks | **19/19 pass** (was 12/12) | `acceptance.ts` |
+| Free-for-all match length (avg, 8 seeds) | 17.8 min (11.1–19.9) | `acceptance.ts` |
+| Squad-mode match length | 17.7 min, single winner | `acceptance.ts` |
+| Squadmate deaths | 0 | `acceptance.ts` |
+| Max simultaneous radio contacts | 9 | `acceptance.ts` |
+| Storm strikes published per match | 4, first at 7 min | `acceptance.ts` |
+| Fairness violations (both modes) | 0 | `acceptance.ts` |
+
 ## Known gaps (deliberate, documented)
 
 | Gap | Why it matters | Fix in |
 | --- | --- | --- |
-| No squad behaviour | Squad tactics are the core of the mode | Godot Phase 5 |
+| Squad play is radio + roles only | No revives, no voice roles, no objective coordination | Godot Phase 5 |
+| Storm cells are circles | No terrain interaction — a cell covers a building | Godot build |
+| Clip detection is rule-based | It finds the moment, it does not cut the video | VYORA service |
 | Steering, not navmesh | Bots wedge occasionally | Godot build |
 | Adaptive model is per-bot | No collective learning yet | Godot Phase 5 |
 | No audio | Hearing is radius-based, not occlusion-based | Godot build |
@@ -173,7 +240,11 @@ target leading and burst discipline, not a smaller error term.
    This is the only thing standing between the prototype and a design decision.
 2. **Build the Godot Phase 1 slice** against `03-combat.md` — the same weapon
    table, the same TTK bands, ported as data.
-3. **Move the balance constants** (weapon table, zone steps, bot parameters) into
-   shared JSON so the Godot build and the web prototype read the same numbers.
-   The web prototype exists to validate the *design*; it must not become a
-   second source of truth for balance.
+3. ~~Move the balance constants into shared JSON~~ **Done** — `shared/balance.json`
+   is now the single source of truth for weapons, zone steps, perception, squad
+   and storm tuning. The Godot build reads the same file.
+4. **Playtest squad mode specifically.** The squad rules are legible on paper
+   but unproven with humans: does radio sharing read as teamwork, or as a
+   wallhack? That is manual check A3's squad variant.
+5. **Replace the rule-based clip detector with the real VYORA pipeline.** The
+   detector proves the event contract; the service proves the publishing.

@@ -1,7 +1,9 @@
 import { MAP_HALF, RNG, angleDelta, clamp, dist2D, dist3D, formatClock } from "./core";
+import { MATCH_CONFIG, LOOT_COUNT, SQUAD_CONFIG } from "./balance";
 import { MatchModel, PERCEPTION, type SoundEvent } from "./ai";
 import { BotController } from "./bots";
 import { applyDamage, createWeaponState, spawnLoot } from "./combat";
+import { ClipDetector, type Clip } from "./clips";
 import {
   applyMovement,
   canSee,
@@ -15,12 +17,14 @@ import {
 } from "./entity";
 import { buildGreybox, type Greybox } from "./map";
 import type { Entity, LootItem, WeaponDef, WeaponState } from "./types";
+import { Squad } from "./squad";
+import { Storm } from "./storm";
 import { buildForecast, weatherAt, type ForecastEntry } from "./weather";
 import { Zone } from "./zone";
 
-export const BOT_COUNT = 15;
+export const BOT_COUNT = MATCH_CONFIG.botCount;
 /** Drop phase + full zone timeline + endgame buffer. */
-export const MATCH_SECONDS = 22 * 60;
+export const MATCH_SECONDS = MATCH_CONFIG.matchSeconds;
 
 export type MatchPhase = "drop" | "live" | "over";
 
@@ -83,6 +87,13 @@ export interface PlayerInput extends MoveInput {
 export interface MatchOptions {
   /** Headless mode: the player slot is driven by a bot brain (match simulation harness). */
   autoPilot?: boolean;
+  /**
+   * Squad mode: bots are organised into teams of three that share perception
+   * over the radio, never shoot each other, and split roles on contact.
+   * Off by default — the free-for-all pacing is the validated baseline, and
+   * squad mode has its own acceptance checks.
+   */
+  squads?: boolean;
 }
 
 export class Match {
@@ -95,6 +106,11 @@ export class Match {
   readonly bots: BotController[] = [];
   readonly loot: LootItem[];
   readonly matchModel = new MatchModel();
+  readonly storm: Storm;
+  readonly squads: Squad[] = [];
+  readonly clipDetector = new ClipDetector();
+  /** VYORA highlights produced by this match. */
+  clips: Clip[] = [];
   phase: MatchPhase = "drop";
   elapsed = 0;
   /** Monotonic match clock in seconds. All gameplay timing uses this, never
@@ -144,7 +160,7 @@ export class Match {
   };
   private headshots = 0;
   private shotsFired = 0;
-  private placement = 0;
+  private placementValue = 0;
   readonly autoPilot: boolean;
   /** True once the player is dead and the camera follows a surviving bot. */
   spectating = false;
@@ -167,25 +183,49 @@ export class Match {
     this.player.health.armour = 50;
     this.entities.push(this.player);
 
-    const skillBands = [
-      { count: 4, skill: 0.32 },
-      { count: 6, skill: 0.48 },
-      { count: 5, skill: 0.62 },
-    ];
+    // Bots are organised into squads: they spawn together, share perception
+    // over the radio, never shoot each other, and split roles on contact.
+    const squadMode = options.squads ?? false;
+    const squadCount = squadMode ? Math.ceil(BOT_COUNT / SQUAD_CONFIG.size) : 0;
+    for (let i = 0; i < squadCount; i++) {
+      this.squads.push(new Squad(i, `Bravo-${String.fromCharCode(65 + i)}`));
+    }
+
+    const skills: number[] = [];
+    for (const band of MATCH_CONFIG.skillBands) {
+      for (let i = 0; i < band.count; i++) skills.push(band.skill);
+    }
+
     let index = 0;
-    for (const band of skillBands) {
-      for (let i = 0; i < band.count; i++) {
+    if (squadMode) {
+      for (const squad of this.squads) {
+        const anchor = this.pickSquadAnchor();
+        for (let m = 0; m < SQUAD_CONFIG.size && index < BOT_COUNT; m++) {
+          const pos = this.pickSquadMemberSpawn(anchor);
+          const bot = createEntity(this.nextId++, "bot", `Operator-${index + 1}`, pos.x, pos.z);
+          bot.primary = createWeapon(this.rng.pick(["AR-4", "AR-4", "SM-Vector", "DMR-Lance", "SG-12"]));
+          const controller = new BotController(bot, seed + index * 7919, skills[index] ?? 0.4, bot.name);
+          controller.squad = squad;
+          squad.memberIds.push(bot.id);
+          this.bots.push(controller);
+          this.entities.push(bot);
+          index += 1;
+        }
+      }
+    } else {
+      for (let i = 0; i < BOT_COUNT; i++) {
         const pos = this.pickSpawn();
         const bot = createEntity(this.nextId++, "bot", `Operator-${index + 1}`, pos.x, pos.z);
         bot.primary = createWeapon(this.rng.pick(["AR-4", "AR-4", "SM-Vector", "DMR-Lance", "SG-12"]));
-        const controller = new BotController(bot, seed + index * 7919, band.skill, bot.name);
+        const controller = new BotController(bot, seed + index * 7919, skills[index] ?? 0.4, bot.name);
         this.bots.push(controller);
         this.entities.push(bot);
         index += 1;
       }
     }
 
-    this.loot = spawnLoot({ rng: this.rng, obstacles: this.greybox.obstacles, count: 420 });
+    this.storm = new Storm(seed, MATCH_SECONDS);
+    this.loot = spawnLoot({ rng: this.rng, obstacles: this.greybox.obstacles, count: LOOT_COUNT });
     this.spawnObjective();
     this.buildDropOptions();
 
@@ -198,8 +238,6 @@ export class Match {
     // Spread bots across the whole map rather than clustering them in regions:
     // the opening minute should not be a bloodbath.
     for (let attempt = 0; attempt < 120; attempt++) {
-      // Distributed across the whole map: a BR opens with players spread out,
-      // not clustered into three blobs.
       const angle = this.rng.range(0, Math.PI * 2);
       const r = Math.sqrt(this.rng.float()) * (MAP_HALF - 30);
       const x = Math.cos(angle) * r;
@@ -217,6 +255,41 @@ export class Match {
       return { x, z };
     }
     return { x: 0, z: 0 };
+  }
+
+  /** Pick a landing point for a squad: far from every other squad. */
+  private pickSquadAnchor(): { x: number; z: number } {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const angle = this.rng.range(0, Math.PI * 2);
+      const r = Math.sqrt(this.rng.float()) * (MAP_HALF - 60);
+      const x = Math.cos(angle) * r;
+      const z = Math.sin(angle) * r;
+      if (this.greybox.obstacles.some((o) => Math.hypot(x - o.x, z - o.z) < o.size + 6)) continue;
+      let tooClose = false;
+      for (const other of this.entities) {
+        if (Math.hypot(x - other.x, z - other.z) < 220) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+      return { x, z };
+    }
+    return { x: 0, z: 0 };
+  }
+
+  /** A squad member lands close to the squad anchor, but not inside geometry. */
+  private pickSquadMemberSpawn(anchor: { x: number; z: number }): { x: number; z: number } {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const angle = this.rng.range(0, Math.PI * 2);
+      const r = this.rng.range(6, SQUAD_CONFIG.spawnRadius);
+      const x = anchor.x + Math.cos(angle) * r;
+      const z = anchor.z + Math.sin(angle) * r;
+      if (Math.abs(x) > MAP_HALF - 20 || Math.abs(z) > MAP_HALF - 20) continue;
+      if (this.greybox.obstacles.some((o) => Math.hypot(x - o.x, z - o.z) < o.size + 2)) continue;
+      return { x, z };
+    }
+    return { x: anchor.x, z: anchor.z };
   }
 
   /**
@@ -284,15 +357,68 @@ export class Match {
       this.elapsed += dt;
       this.zone.update(dt);
       this.updateZoneDamage(dt);
+      this.updateStorm(dt);
       this.updateObjective(dt);
     }
 
     this.updatePlayer(dt);
     this.updatePlayerPerception(this.clock * 1000);
     this.updateBots(dt);
+    this.updateSquads();
     this.updateHealth(dt);
     this.checkMatchEnd();
   }
+
+  /** Storm cells damage anything that stands in them. */
+  private updateStorm(dt: number): void {
+    this.storm.spawnDue(this.elapsed);
+    this.storm.update(dt, this.elapsed);
+    for (const e of this.entities) {
+      if (!e.alive) continue;
+      const dps = this.storm.damageAt(e.x, e.z);
+      if (dps <= 0) continue;
+      e.health.hp -= dps * dt;
+      e.health.lastDamageAt = this.clock;
+      if (e.health.hp <= 0) {
+        e.alive = false;
+        e.health.hp = 0;
+        this.registerDeath(e, null, "Storm");
+      }
+    }
+  }
+
+  /** Squad radio: share perception, decay stale contacts, assign roles. */
+  private updateSquads(): void {
+    // In the final circle a squad falls apart: the alliance that made sense
+    // across the map no longer does when only a handful of operators are
+    // left. Dissolving it also guarantees the match can always be resolved —
+    // two squadmates can never finish each other.
+    if (!this.squadsDissolved && this.aliveEntities.length <= 6) {
+      this.squadsDissolved = true;
+      for (const squad of this.squads) {
+        for (const id of squad.memberIds) {
+          const bot = this.bots.find((b) => b.position.id === id);
+          if (bot) bot.squad = null;
+        }
+        squad.memberIds.length = 0;
+        squad.contacts.clear();
+        squad.focusId = null;
+        squad.pointId = null;
+      }
+    }
+    const now = this.clock * 1000;
+    for (const squad of this.squads) {
+      const members = squad.memberIds.map((id) => {
+        const entity = this.entities.find((e) => e.id === id);
+        return entity
+          ? { id: entity.id, x: entity.x, z: entity.z, alive: entity.alive }
+          : { id, x: 0, z: 0, alive: false };
+      });
+      squad.update(now, members);
+    }
+  }
+
+  private squadsDissolved = false;
 
   private updateZoneDamage(dt: number): void {
     if (this.zone.isFinal) return;
@@ -318,6 +444,7 @@ export class Match {
       this.objective.progress = clamp(this.objective.progress + dt / 45, 0, 1);
       if (this.objective.progress >= 1) {
         this.objective.complete = true;
+        this.clipDetector.recordObjective(this.clock);
         for (const e of near) {
           e.primary = createWeapon(this.objective!.reward);
         }
@@ -402,7 +529,13 @@ export class Match {
             : "hit";
         this.hitFeedback.push({ kind, at: this.clock * 1000 });
         this.events.onHit?.({ kind, at: this.clock * 1000 });
-        if (outcome.killed) this.registerDeath(result.target, p, weapon.def.name);
+        if (outcome.killed) {
+          this.registerDeath(result.target, p, weapon.def.name, {
+            headshot: result.headshot,
+            distance: dist2D(p.x, p.z, result.target.x, result.target.z),
+            inStorm: this.storm.damageAt(result.target.x, result.target.z) > 0,
+          });
+        }
       }
     }
     weapon.heat = Math.min(1, weapon.heat + weapon.def.spreadPerShot / Math.max(0.5, weapon.def.spreadMax - weapon.def.spreadBase));
@@ -414,6 +547,7 @@ export class Match {
       combatEnabled: this.phase === "live",
       boxes: this.greybox.boxes,
       zone: this.zone,
+      storm: this.storm,
       entities: this.entities,
       loot: this.loot,
       objective: this.objective && !this.objective.complete
@@ -425,6 +559,10 @@ export class Match {
       onShot: (shooter: Entity, weapon: WeaponDef, result: HitResult) => {
         this.events.onShot?.(shooter, weapon, result);
         if (result.hit && result.target) {
+          // Squadmates never take damage from each other.
+          const shooterSquad = this.squadOf(shooter.id);
+          const targetSquad = this.squadOf(result.target.id);
+          if (shooterSquad && targetSquad && shooterSquad === targetSquad) return;
           const dealt = weapon.bodyDamage * (result.headshot ? weapon.headMultiplier : 1);
           const outcome = applyDamage(
             result.target,
@@ -434,7 +572,11 @@ export class Match {
             this.clock,
           );
           if (outcome.killed) {
-            this.registerDeath(result.target, shooter, weapon.name);
+            this.registerDeath(result.target, shooter, weapon.name, {
+              headshot: result.headshot,
+              distance: dist2D(shooter.x, shooter.z, result.target.x, result.target.z),
+              inStorm: this.storm.damageAt(result.target.x, result.target.z) > 0,
+            });
           } else {
             // Every victim is told who hit them — bots included. Without this
             // bots never learn anything about the players they fight.
@@ -495,16 +637,42 @@ export class Match {
     }
   }
 
-  private registerDeath(victim: Entity, killer: Entity | null, weapon: string): void {
+  private squadOf(entityId: number): Squad | undefined {
+    for (const squad of this.squads) {
+      if (squad.isMember(entityId)) return squad;
+    }
+    return undefined;
+  }
+
+  private registerDeath(
+    victim: Entity,
+    killer: Entity | null,
+    weapon: string,
+    meta?: { headshot?: boolean; distance?: number; inStorm?: boolean },
+  ): void {
     this.remaining = this.aliveEntities.length;
     victim.placement = this.remaining + 1;
     if (killer && killer.kind === "player") {
       killer.kills += 1;
       this.analysis.kills += 1;
     }
+    // VYORA clip detection: every kill is an event the publishing service
+    // can consume, not just something that happened.
+    if (killer) {
+      this.clipDetector.recordKill({
+        at: this.clock,
+        killer: killer.name,
+        victim: victim.name,
+        weapon,
+        distance: meta?.distance ?? dist2D(killer.x, killer.z, victim.x, victim.z),
+        headshot: meta?.headshot ?? false,
+        inStorm: meta?.inStorm ?? this.storm.damageAt(victim.x, victim.z) > 0,
+        final: this.aliveEntities.length <= 1,
+      });
+    }
     if (victim.kind === "player") {
       this.analysis.deaths += 1;
-      this.placement = this.remaining + 1;
+      this.placementValue = this.remaining + 1;
       this.spectating = true;
     }
     this.killFeed.push({
@@ -528,13 +696,13 @@ export class Match {
     // death drops them into spectator mode instead of ending the match.
     if (this.aliveEntities.length <= 1) {
       this.phase = "over";
-      if (this.player.alive) this.placement = 1;
+      if (this.player.alive) this.placementValue = 1;
       this.finalise();
     }
   }
 
   private finalise(): void {
-    if (this.placement === 0) this.placement = this.aliveEntities.length + 1;
+    if (this.placementValue === 0) this.placementValue = this.aliveEntities.length + 1;
     const engagementRanges: number[] = [];
     for (const bot of this.bots) {
       if (bot.brain.model.engagements > 0) {
@@ -567,11 +735,17 @@ export class Match {
     this.analysis.closeEngagements = Math.round(closeRatio * Math.max(1, engagementRanges.length));
     this.analysis.headshotRate = this.shotsFired > 0 ? this.headshots / this.shotsFired : 0;
     this.analysis.botAdaptation = adaptation;
-    this.events.onMatchEnd?.(this.placement, this.analysis);
+    this.clips = this.clipDetector.build(this.placementValue, this.entities.length);
+    this.events.onMatchEnd?.(this.placementValue, this.analysis);
   }
 
   get matchClock(): string {
     return formatClock(MATCH_SECONDS - this.elapsed);
+  }
+
+  /** Final placement of the player (1 = win). 0 until the match resolves. */
+  get placement(): number {
+    return this.placementValue;
   }
 
   get playerPosition(): { x: number; y: number; z: number } {

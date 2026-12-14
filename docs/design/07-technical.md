@@ -105,6 +105,15 @@ unlocks          (user_id, cosmetic_id, source, granted_at)
 not the database — they are design data, need code review, and are diffable. The
 database holds *instances* and *player progress*.
 
+## Balance data is shared, not duplicated
+
+`shared/balance.json` is the single source of truth for weapons, zone steps,
+perception, squad and storm tuning. The web prototype (`src/game/balance.ts`)
+and the Godot build read the same file, so the two cannot drift apart.
+
+Rule for the project: **a tuning number lives in `shared/balance.json` or it
+does not exist.** Behaviour code may read it; behaviour code may not set it.
+
 ## Testing strategy
 
 | Layer | Tool | What it covers |

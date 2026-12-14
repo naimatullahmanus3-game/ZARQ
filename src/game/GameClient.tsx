@@ -6,6 +6,7 @@ import { Match, type CombatAnalysis } from "./match";
 import { Renderer } from "./renderer";
 import { MAP_HALF } from "./core";
 import { RARITY_COLORS } from "./content";
+import type { Clip } from "./clips";
 
 interface HudState {
   hp: number;
@@ -28,6 +29,10 @@ interface HudState {
   dropOptions: string[];
   selectedDrop: boolean;
   dropIndex: number;
+  /** Storm warning: distance to the nearest cell edge, negative = inside. */
+  stormClearance: number;
+  stormEta: number;
+  squads: { name: string; alive: number; focus: boolean }[];
 }
 
 const EMPTY_HUD: HudState = {
@@ -51,6 +56,9 @@ const EMPTY_HUD: HudState = {
   dropOptions: [],
   selectedDrop: false,
   dropIndex: 0,
+  stormClearance: 999,
+  stormEta: -1,
+  squads: [],
 };
 
 export default function GameClient() {
@@ -67,49 +75,56 @@ export default function GameClient() {
   const [hitmarker, setHitmarker] = useState<"hit" | "armour" | "kill" | null>(null);
   const [damageArcs, setDamageArcs] = useState<{ id: number; angle: number }[]>([]);
   const [killFeed, setKillFeed] = useState<{ id: number; text: string }[]>([]);
-  const [result, setResult] = useState<{ placement: number; analysis: CombatAnalysis } | null>(null);
+  const [result, setResult] = useState<{ placement: number; analysis: CombatAnalysis; clips: Clip[] } | null>(null);
   const [pointerLockBlocked, setPointerLockBlocked] = useState(false);
   const [debugLines, setDebugLines] = useState<string[]>([]);
-  const hudTimer = useRef<number | null>(null);
+  const [squadMode, setSquadMode] = useState(false);
 
-  const startGame = useCallback(() => {
-    if (matchRef.current) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+  const startGame = useCallback(
+    (squads: boolean) => {
+      if (matchRef.current) return;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
 
-    const seed = Math.floor(Math.random() * 1_000_000);
-    const match = new Match(seed, {
-      onHit: (feedback) => {
-        setHitmarker(feedback.kind);
-        window.setTimeout(() => setHitmarker(null), 140);
-      },
-      onDamageTaken: (indicator) => {
-        setDamageArcs((prev) => [...prev.slice(-4), { id: Date.now() + Math.random(), angle: indicator.angle }]);
-        window.setTimeout(() => setDamageArcs((prev) => prev.slice(1)), 1400);
-      },
-      onKill: (entry) => {
-        setKillFeed((prev) => [
-          ...prev.slice(-4),
-          { id: Date.now() + Math.random(), text: `${entry.killer} ▸ ${entry.victim} [${entry.weapon}]` },
-        ]);
-        window.setTimeout(() => setKillFeed((prev) => prev.slice(1)), 6000);
-      },
-      onShot: (shooter, _weapon, result) => {
-        const renderer = rendererRef.current;
-        if (!renderer) return;
-        const eye = new THREE.Vector3(shooter.x, shooter.y + 1.62, shooter.z);
-        const end = new THREE.Vector3(result.pointX, result.pointY, result.pointZ);
-        renderer.addTracer(eye, end);
-      },
-      onMatchEnd: (placement, analysis) => {
-        setResult({ placement, analysis });
-        document.exitPointerLock?.();
-      },
-    });
-    matchRef.current = match;
-    rendererRef.current = new Renderer(canvas, match.greybox);
-    setStarted(true);
-  }, []);
+      const seed = Math.floor(Math.random() * 1_000_000);
+      const match = new Match(
+        seed,
+        {
+          onHit: (feedback) => {
+            setHitmarker(feedback.kind);
+            window.setTimeout(() => setHitmarker(null), 140);
+          },
+          onDamageTaken: (indicator) => {
+            setDamageArcs((prev) => [...prev.slice(-4), { id: Date.now() + Math.random(), angle: indicator.angle }]);
+            window.setTimeout(() => setDamageArcs((prev) => prev.slice(1)), 1400);
+          },
+          onKill: (entry) => {
+            setKillFeed((prev) => [
+              ...prev.slice(-4),
+              { id: Date.now() + Math.random(), text: `${entry.killer} ▸ ${entry.victim} [${entry.weapon}]` },
+            ]);
+            window.setTimeout(() => setKillFeed((prev) => prev.slice(1)), 6000);
+          },
+          onShot: (shooter, _weapon, result) => {
+            const renderer = rendererRef.current;
+            if (!renderer) return;
+            const eye = new THREE.Vector3(shooter.x, shooter.y + 1.62, shooter.z);
+            const end = new THREE.Vector3(result.pointX, result.pointY, result.pointZ);
+            renderer.addTracer(eye, end);
+          },
+          onMatchEnd: (placement, analysis) => {
+            setResult({ placement, analysis, clips: match.clips });
+            document.exitPointerLock?.();
+          },
+        },
+        { squads },
+      );
+      matchRef.current = match;
+      rendererRef.current = new Renderer(canvas, match.greybox);
+      setStarted(true);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!started) return;
@@ -209,6 +224,7 @@ export default function GameClient() {
       renderer.syncEntities(match);
       renderer.syncLoot(match.loot);
       renderer.syncZone(match);
+      renderer.syncStorm(match);
       renderer.syncObjective(match);
       renderer.applyWeather(match);
       renderer.updateCamera(match, thirdPersonRef.current);
@@ -248,6 +264,13 @@ export default function GameClient() {
         dropOptions: match.dropOptions.map((o) => o.label),
         selectedDrop: match.dropSelected,
         dropIndex: match.dropIndex,
+        stormClearance: match.storm.clearance(p.x, p.z),
+        stormEta: match.storm.secondsUntilNext(match.elapsed),
+        squads: match.squads.map((squad) => ({
+          name: squad.name,
+          alive: squad.memberIds.filter((id) => match.entities.some((e) => e.id === id && e.alive)).length,
+          focus: squad.focusId !== null,
+        })),
       });
       if (debug) {
         const lines: string[] = [];
@@ -255,7 +278,12 @@ export default function GameClient() {
         lines.push(`phase ${match.phase}  t ${match.elapsed.toFixed(1)}`);
         lines.push(`zone step ${match.zone.step} scale ${match.zone.scaleFraction.toFixed(2)}`);
         lines.push(`weather ${match.weather.label} vis ${match.weather.visibility}`);
-        lines.push(`alive ${match.aliveEntities.length}`);
+        lines.push(`alive ${match.aliveEntities.length}  storm cells ${match.storm.cells.length}`);
+        for (const squad of match.squads) {
+          lines.push(
+            `${squad.name} focus ${squad.focusId ?? "-"} point ${squad.pointId ?? "-"} radio ${squad.contacts.size} flank ${squad.flankSide}`,
+          );
+        }
         for (const bot of match.bots.slice(0, 6)) {
           lines.push(
             `${bot.position.name} ${bot.state} hp${Math.round(bot.position.health.hp)} conf${bot.brain.targetConfidence.toFixed(2)} ` +
@@ -317,9 +345,18 @@ export default function GameClient() {
               <div>F pick up · Tab third person · F3 debug overlay</div>
               <div>Click the canvas for mouse look</div>
             </div>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-300">
+              <input
+                type="checkbox"
+                checked={squadMode}
+                onChange={(e) => setSquadMode(e.target.checked)}
+                className="h-3.5 w-3.5 accent-emerald-500"
+              />
+              Squad mode — bots fight in teams of three and share contacts over the radio
+            </label>
             <button
               onClick={() => {
-                startGame();
+                startGame(squadMode);
                 setTimeout(requestLock, 60);
               }}
               className="rounded-md bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-black hover:bg-emerald-400"
@@ -363,6 +400,21 @@ export default function GameClient() {
           <div className="pointer-events-none absolute inset-0">
             <HudOverlay hud={hud} killFeed={killFeed} damageArcs={damageArcs} />
             <Minimap match={matchRef.current} />
+            {hud.stormClearance < 60 && hud.stormClearance > -999 && (
+              <div className="pointer-events-none absolute inset-x-0 top-16 flex justify-center">
+                <div
+                  className={`rounded border px-4 py-1.5 text-xs font-semibold uppercase tracking-widest ${
+                    hud.stormClearance < 0
+                      ? "border-red-500/70 bg-red-950/70 text-red-200"
+                      : "border-amber-400/60 bg-amber-950/50 text-amber-200"
+                  }`}
+                >
+                  {hud.stormClearance < 0
+                    ? "Storm cell — get out"
+                    : `Storm cell ${Math.round(hud.stormClearance)}m away`}
+                </div>
+              </div>
+            )}
             {debug && (
               <pre className="absolute left-3 top-3 max-w-[520px] rounded bg-black/70 p-3 font-mono text-[11px] leading-tight text-emerald-300">
                 {debugLines.join("\n")}
@@ -401,6 +453,23 @@ export default function GameClient() {
                   {line}
                 </p>
               ))}
+            </div>
+            <div className="rounded border border-zinc-800 bg-zinc-900/60 p-3 text-xs">
+              <p className="mb-2 font-semibold text-amber-300">VYORA highlights</p>
+              {result.clips.length === 0 ? (
+                <p className="text-zinc-500">
+                  No publishable moments this match — the feed stays empty rather than inventing one.
+                </p>
+              ) : (
+                result.clips.map((clip) => (
+                  <div key={clip.id} className="mb-2 border-l-2 border-amber-400/60 pl-2">
+                    <div className="font-semibold text-zinc-100">
+                      {clip.title} <span className="font-normal text-zinc-500">· {clip.duration.toFixed(0)}s</span>
+                    </div>
+                    <div className="text-zinc-400">{clip.detail}</div>
+                  </div>
+                ))
+              )}
             </div>
             <button
               onClick={restart}
@@ -537,6 +606,14 @@ function Minimap({ match }: { match: Match | null }) {
         ctx.strokeStyle = "#6f9bff";
         ctx.lineWidth = 1.5;
         ctx.stroke();
+      }
+
+      // Storm cells.
+      for (const cell of match.storm.cells) {
+        ctx.fillStyle = "rgba(255,77,109,0.22)";
+        ctx.beginPath();
+        ctx.arc(toX(cell.x), toZ(cell.z), cell.radius * scale, 0, Math.PI * 2);
+        ctx.fill();
       }
 
       // Loot dots.
