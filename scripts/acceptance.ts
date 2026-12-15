@@ -2,7 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Match } from "../src/game/match";
+import { MIN_LANE_SAMPLES } from "../src/game/ai";
 import { measureBaseTTK } from "./ttk";
+import { measureCameraAlignment } from "./movement-check";
 import { WEAPONS } from "../src/game/content";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -354,6 +356,76 @@ check(
     "Kestrel opening minute is not a bloodbath (drop-phase gate)",
     firstMinuteDeaths <= 5,
     `${firstMinuteDeaths} deaths in the first minute`,
+  );
+}
+
+// --- Control scheme: forward movement must match the camera, not mirror it.
+// A mirrored control scheme is invisible in a bot-driven harness and fatal
+// for a human player, so it gets its own regression check.
+{
+  const alignments = measureCameraAlignment();
+  const worst = Math.min(...alignments.map((a) => a.align));
+  check(
+    "Forward movement matches the camera (no mirrored controls)",
+    worst > 0.95,
+    `worst alignment ${worst.toFixed(3)} across ${alignments.length} cardinal yaws`,
+  );
+}
+
+// --- Collective model: bots must learn the player's push lane from what
+// they actually saw, and act on it.
+{
+  const match = new Match(4242, {}, { autoPilot: true });
+  let ticks = 0;
+  while (match.phase !== "over" && ticks < 60 * 60 * 25) {
+    match.update(1 / 60);
+    ticks += 1;
+  }
+  const model = match.matchModel;
+  const lane = model.laneSummary();
+  check(
+    "Collective model learns the player's lane from observed play only",
+    model.samples > 0 && lane !== null,
+    `${model.samples} movement observations, lane ${lane ? `${lane.name} @ ${(lane.share * 100).toFixed(0)}%` : "none"}`,
+  );
+  check(
+    "Learned lane share is plausible (not a single-sample artefact)",
+    lane === null || (lane.share >= 0.2 && lane.share <= 1 && lane.samples >= MIN_LANE_SAMPLES),
+    lane ? `share ${lane.share.toFixed(2)} over ${lane.samples} samples` : "no lane learned",
+  );
+  check(
+    "Collective model pressure map has a dominant sector",
+    model.dominantPressureSector() !== null,
+    `dominant sector ${model.dominantPressureSector()}`,
+  );
+}
+
+// --- Telemetry: the match must emit a well-formed JSONL event stream.
+{
+  const match = new Match(555, {}, { autoPilot: true });
+  let ticks = 0;
+  while (match.phase !== "over" && ticks < 60 * 60 * 25) {
+    match.update(1 / 60);
+    ticks += 1;
+  }
+  const lines = match.telemetry.toJSONL().split("\n").filter((l) => l.length > 0);
+  let malformed = 0;
+  const types = new Set<string>();
+  for (const line of lines) {
+    try {
+      const parsed = JSON.parse(line) as { type?: string };
+      if (!parsed.type) malformed += 1;
+      else types.add(parsed.type);
+    } catch {
+      malformed += 1;
+    }
+  }
+  const required = ["match_start", "kill", "zone_step", "match_end"];
+  const missing = required.filter((t) => !types.has(t));
+  check(
+    "Telemetry is well-formed JSONL with the expected event types",
+    lines.length > 0 && malformed === 0 && missing.length === 0,
+    `${lines.length} events, types: ${[...types].sort().join(", ")}${missing.length ? `, missing ${missing.join(", ")}` : ""}`,
   );
 }
 

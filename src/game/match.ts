@@ -19,6 +19,7 @@ import { buildGreybox, type Greybox, type MapVariant } from "./map";
 import type { Entity, LootItem, WeaponDef, WeaponState } from "./types";
 import { Squad } from "./squad";
 import { Storm } from "./storm";
+import { Telemetry } from "./telemetry";
 import { buildForecast, weatherAt, type ForecastEntry } from "./weather";
 import { Zone } from "./zone";
 
@@ -111,6 +112,8 @@ export class Match {
   readonly storm: Storm;
   readonly squads: Squad[] = [];
   readonly clipDetector = new ClipDetector();
+  /** Structured match event stream (JSONL) for telemetry and balance analysis. */
+  readonly telemetry = new Telemetry();
   /** VYORA highlights produced by this match. */
   clips: Clip[] = [];
   phase: MatchPhase = "drop";
@@ -227,9 +230,22 @@ export class Match {
     }
 
     this.storm = new Storm(seed, MATCH_SECONDS);
+    this.storm.onCellSpawned = (entry) => {
+      this.telemetry.record("storm_cell", this.elapsed, {
+        x: Math.round(entry.x),
+        z: Math.round(entry.z),
+      });
+    };
     this.loot = spawnLoot({ rng: this.rng, obstacles: this.greybox.obstacles, count: LOOT_COUNT });
     this.spawnObjective();
     this.buildDropOptions();
+
+    this.telemetry.record("match_start", 0, {
+      seed,
+      map: options.map ?? "quartermaster",
+      squads: options.squads ?? false,
+      operators: BOT_COUNT + 1,
+    });
 
     if (this.autoPilot) {
       this.pilot = new BotController(this.player, seed + 104729, 0.55, "You");
@@ -360,15 +376,49 @@ export class Match {
       this.updateZoneDamage(dt);
       this.updateStorm(dt);
       this.updateObjective(dt);
+      this.recordZoneStep();
     }
 
     this.updatePlayer(dt);
     this.updatePlayerPerception(this.clock * 1000);
     this.updateBots(dt);
     this.updateSquads();
+    this.observePlayerHabits(dt);
     this.updateHealth(dt);
     this.checkMatchEnd();
   }
+
+  /**
+   * The match-level model of the player's habits, shared by every bot.
+   *
+   * The model only learns from what a bot could plausibly have seen: a sample
+   * is recorded only while some bot is holding a live perception of the
+   * player. It never reads the player's position directly, so it cannot grant
+   * a bot knowledge the bot did not earn.
+   */
+  private observePlayerHabits(dt: number): void {
+    const p = this.player;
+    if (!p.alive) return;
+    this.habitTimer -= dt;
+    if (this.habitTimer > 0) return;
+    this.habitTimer = 0.5;
+
+    // Only learn while the player is actually perceived by the lobby.
+    let perceived = false;
+    for (const bot of this.bots) {
+      const contact = bot.brain.contacts.get(p.id);
+      if (contact && this.clock * 1000 - contact.seenAt < 2000) {
+        perceived = true;
+        break;
+      }
+    }
+    if (!perceived) return;
+
+    if (p.speed > 1.2) this.matchModel.recordPlayerMovement(p.vx, p.vz);
+    this.matchModel.recordPlayerPressure(p.x, p.z);
+  }
+
+  private habitTimer = 0;
 
   /** Storm cells damage anything that stands in them. */
   private updateStorm(dt: number): void {
@@ -421,6 +471,19 @@ export class Match {
 
   private squadsDissolved = false;
 
+  /** Log a telemetry event each time the zone advances a step. */
+  private lastZoneStep = 0;
+
+  private recordZoneStep(): void {
+    if (this.zone.step === this.lastZoneStep) return;
+    this.lastZoneStep = this.zone.step;
+    this.telemetry.record("zone_step", this.elapsed, {
+      step: this.zone.step,
+      scale: Number(this.zone.scaleFraction.toFixed(3)),
+      damage: Number(this.zone.damage.toFixed(2)),
+    });
+  }
+
   private updateZoneDamage(dt: number): void {
     if (this.zone.isFinal) return;
     for (const e of this.entities) {
@@ -446,6 +509,10 @@ export class Match {
       if (this.objective.progress >= 1) {
         this.objective.complete = true;
         this.clipDetector.recordObjective(this.clock);
+        this.telemetry.record("objective", this.clock, {
+          kind: this.objective.kind,
+          reward: this.objective.reward,
+        });
         for (const e of near) {
           e.primary = createWeapon(this.objective!.reward);
         }
@@ -670,6 +737,22 @@ export class Match {
         inStorm: meta?.inStorm ?? this.storm.damageAt(victim.x, victim.z) > 0,
         final: this.aliveEntities.length <= 1,
       });
+      this.telemetry.record("kill", this.clock, {
+        killer: killer.name,
+        victim: victim.name,
+        weapon,
+        distance: Math.round(meta?.distance ?? dist2D(killer.x, killer.z, victim.x, victim.z)),
+        headshot: meta?.headshot ?? false,
+        inStorm: meta?.inStorm ?? this.storm.damageAt(victim.x, victim.z) > 0,
+        remaining: this.remaining,
+      });
+    } else {
+      this.telemetry.record("kill", this.clock, {
+        killer: "Zone",
+        victim: victim.name,
+        weapon,
+        remaining: this.remaining,
+      });
     }
     if (victim.kind === "player") {
       this.analysis.deaths += 1;
@@ -728,7 +811,16 @@ export class Match {
     }
     if (camper) adaptation.push("You broke line of sight often — bots rotated to flanking routes to deny your angles.");
     if (skilled) adaptation.push("Your hit rate was high — bots broke contact more often and prioritised the zone over the fight.");
-    if (adaptation.length === 0) adaptation.push("Bots kept their default posture: your engagement profile matched no clear pattern.");
+
+    const lane = this.matchModel.laneSummary();
+    if (lane) {
+      adaptation.push(
+        `You push ${lane.name} ${Math.round(lane.share * 100)}% of the time (${lane.samples} sightings) — bots moved into that lane to cut you off.`,
+      );
+    }
+    if (!aggressive && !camper && !skilled) {
+      adaptation.push("Bots kept their default posture: your engagement profile matched no clear pattern.");
+    }
     adaptation.push("Bot knowledge is per-match only — no profile persists between matches.");
 
     this.analysis.averageEngagementRange = average;
@@ -737,6 +829,13 @@ export class Match {
     this.analysis.headshotRate = this.shotsFired > 0 ? this.headshots / this.shotsFired : 0;
     this.analysis.botAdaptation = adaptation;
     this.clips = this.clipDetector.build(this.placementValue, this.entities.length);
+    this.telemetry.record("match_end", this.elapsed, {
+      placement: this.placementValue,
+      duration: Math.round(this.elapsed),
+      kills: this.analysis.kills,
+      deaths: this.analysis.deaths,
+      lane: this.matchModel.laneSummary()?.name ?? null,
+    });
     this.events.onMatchEnd?.(this.placementValue, this.analysis);
   }
 

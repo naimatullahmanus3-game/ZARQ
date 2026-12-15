@@ -1,5 +1,12 @@
 import { RNG, angleDelta, clamp, damp, dist2D } from "./core";
-import { BotBrain, PERCEPTION, type Contact, type MatchModel, type SoundEvent } from "./ai";
+import {
+  BotBrain,
+  MIN_LANE_SHARE,
+  PERCEPTION,
+  type Contact,
+  type MatchModel,
+  type SoundEvent,
+} from "./ai";
 import {
   canSee,
   moveEntity,
@@ -554,17 +561,45 @@ export class BotController {
     }
     if (this.flankTimer <= 0) {
       this.flankTimer = 3.5;
-      // Squads flank from a chosen side so they converge instead of
-      // circling from both directions at once.
-      const side = this.squad?.flankSide ?? this.brain.flankSide;
-      const ang = Math.atan2(threat.x - e.x, -(threat.z - e.z)) + (side * Math.PI) / 2.2;
-      const r = 26;
-      this.targetX = threat.x + Math.sin(ang) * r;
-      this.targetZ = threat.z - Math.cos(ang) * r;
+      const lane = this.learnedLane(ctx, threat);
+      if (lane) {
+        // The collective model says the player keeps pushing this way. Stand
+        // in that lane instead of coming at them from wherever we happened to
+        // be facing: the cut-off is visible, so being caught by it reads as
+        // being out-read rather than ambushed.
+        const side = this.squad?.flankSide ?? this.brain.flankSide;
+        const perpX = -lane.z * side * 0.45;
+        const perpZ = lane.x * side * 0.45;
+        this.targetX = threat.x + lane.x * 26 + perpX;
+        this.targetZ = threat.z + lane.z * 26 + perpZ;
+      } else {
+        // Squads flank from a chosen side so they converge instead of
+        // circling from both directions at once.
+        const side = this.squad?.flankSide ?? this.brain.flankSide;
+        const ang = Math.atan2(threat.x - e.x, -(threat.z - e.z)) + (side * Math.PI) / 2.2;
+        const r = 26;
+        this.targetX = threat.x + Math.sin(ang) * r;
+        this.targetZ = threat.z - Math.cos(ang) * r;
+      }
     }
     const aim = this.brain.aimAt(threat.x, threat.y + 1.2, threat.z, 1 / 60);
     e.yaw = aim.yaw;
     e.pitch = aim.pitch;
+  }
+
+  /**
+   * The lane the player pushes down, if the collective model is confident
+   * enough to act on. Returns a unit vector in the direction of travel.
+   *
+   * The model only holds observations that some bot actually perceived, so
+   * acting on it grants no information a bot did not earn.
+   */
+  private learnedLane(ctx: BotContext, threat: Entity): { x: number; z: number } | null {
+    if (!ctx.playerEntity || threat.id !== ctx.playerEntity.id) return null;
+    const angle = ctx.matchModel.dominantPlayerVector();
+    if (angle === null) return null;
+    if (ctx.matchModel.dominantVectorShare() < MIN_LANE_SHARE) return null;
+    return { x: Math.sin(angle), z: -Math.cos(angle) };
   }
 
   private doRetreat(ctx: BotContext, threat: Entity | null): void {
@@ -670,7 +705,10 @@ export class BotController {
   }
 
   perceive(ctx: BotContext): void {
-    this.brain.perceive(ctx.entities, ctx.boxes, ctx.time, (id) => this.squad?.isMember(id) ?? false);
+    // Contact timestamps are in milliseconds, matching the squad radio and
+    // the match clock. Storing seconds here made every contact look stale
+    // the instant it was made.
+    this.brain.perceive(ctx.entities, ctx.boxes, ctx.time * 1000, (id) => this.squad?.isMember(id) ?? false);
     // Squadmates never become contacts — they are allies. Everything the bot
     // sees about enemies goes onto the squad radio.
     if (this.squad) {

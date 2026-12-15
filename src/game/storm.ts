@@ -85,8 +85,12 @@ export class Storm {
         driftX: this.rng.range(-1, 1) * STORM_CONFIG.driftSpeed,
         driftZ: this.rng.range(-1, 1) * STORM_CONFIG.driftSpeed,
       });
+      this.onCellSpawned?.(entry);
     }
   }
+
+  /** Called when a scheduled cell actually appears in the world. */
+  onCellSpawned: ((entry: StormScheduleEntry) => void) | null = null;
 
   private nextScheduleIndex = 0;
 

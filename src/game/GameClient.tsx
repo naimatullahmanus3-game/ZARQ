@@ -210,7 +210,10 @@ export default function GameClient() {
       input.crouch = keys.has("ControlLeft") || keys.has("KeyC");
       input.fire = mouseRef.current.left;
       input.aim = mouseRef.current.right;
-      input.yaw -= mouseRef.current.dx * 0.0022;
+      // Mouse look: moving the mouse right must turn the view right, which
+      // means the yaw has to increase (the camera direction is
+      // (sin yaw, -cos yaw) and its screen-right is (cos yaw, sin yaw)).
+      input.yaw += mouseRef.current.dx * 0.0022;
       input.pitch = Math.max(-1.4, Math.min(1.4, input.pitch - mouseRef.current.dy * 0.0022));
       mouseRef.current.dx = 0;
       mouseRef.current.dy = 0;
@@ -351,6 +354,18 @@ export default function GameClient() {
     const link = document.createElement("a");
     link.href = url;
     link.download = `zarq-highlights-${matchRef.current?.seed ?? 0}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const downloadTelemetry = () => {
+    const match = matchRef.current;
+    if (!match) return;
+    const blob = new Blob([match.telemetry.toJSONL()], { type: "application/x-ndjson" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `zarq-telemetry-${match.seed}.jsonl`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -523,6 +538,12 @@ export default function GameClient() {
                 className="rounded-md border border-zinc-700 px-4 py-2 text-sm font-semibold text-zinc-200 transition-colors hover:border-zinc-500 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Export feed
+              </button>
+              <button
+                onClick={downloadTelemetry}
+                className="rounded-md border border-zinc-700 px-4 py-2 text-sm font-semibold text-zinc-200 transition-colors hover:border-zinc-500"
+              >
+                Export telemetry
               </button>
               <button
                 onClick={restart}

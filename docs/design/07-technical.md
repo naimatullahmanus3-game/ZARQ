@@ -114,6 +114,27 @@ and the Godot build read the same file, so the two cannot drift apart.
 Rule for the project: **a tuning number lives in `shared/balance.json` or it
 does not exist.** Behaviour code may read it; behaviour code may not set it.
 
+## Telemetry (designed in from v1)
+
+The prototype emits a **JSON-lines event stream** — one JSON object per line,
+each with a stable `type` field and a match-time `t`:
+
+```
+{"t":0,"type":"match_start","seed":4242,"map":"quartermaster","operators":16}
+{"t":312.5,"type":"kill","killer":"Operator-3","victim":"You","weapon":"DMR-Lance","distance":88,"remaining":4}
+{"t":420,"type":"zone_step","step":1,"scale":0.72,"damage":1.2}
+{"t":1330,"type":"match_end","placement":3,"duration":1330,"lane":"north-east"}
+```
+
+Event types in the prototype: `match_start`, `kill`, `zone_step`, `storm_cell`,
+`objective`, `match_end`. The player can export the stream from the result
+screen ("Export telemetry"), which downloads a `.jsonl` file.
+
+This is deliberately the same shape the live service would consume
+(`telemetry_events` table, `kind` + `payload jsonb`). Retrofitting telemetry
+later is painful and the data decays, so the schema is designed in from the
+start — the Godot build writes the same event types.
+
 ## Testing strategy
 
 | Layer | Tool | What it covers |

@@ -19,7 +19,7 @@ const facts = [
   { k: "20.5 min", v: "Zone timeline, 8 stages" },
   { k: "1.6 km", v: "Prototype greybox, 3 regions" },
   { k: "16", v: "Player + 15 bots" },
-  { k: "19/19", v: "Automated acceptance checks" },
+  { k: "27/27", v: "Automated acceptance checks" },
 ];
 
 export default function Home() {

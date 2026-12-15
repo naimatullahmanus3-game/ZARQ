@@ -52,6 +52,10 @@ per frame).
 | M12 | Match flow | Drop (simplified: choose one of 3 spawn points), match start → zone phases → placement, result screen |
 | M13 | Combat Analysis readout | Post-match: what bots inferred about you ("You fought 71% of engagements within 25m — bots adapted to hold range") |
 | M14 | Debug overlay (toggle) | FPS, agent count, bot perception state, zone vertices, seed, hitbox log |
+| M15 | Second map | A second greybox with a different combat profile, selectable from the start screen |
+| M16 | Exportable feed | The VYORA highlight feed downloads as JSON |
+| M17 | Collective model | A shared, match-level model learns the player's push lane from perceived-only observations and bots act on it. The post-match readout names the lane and the share, so the adaptation is legible |
+| M18 | Telemetry export | A JSON-lines event stream the player can download; same event schema the live service would consume |
 
 ### Should have (if time)
 

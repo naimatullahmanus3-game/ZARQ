@@ -222,6 +222,11 @@ export class BotBrain {
 /** Shared match-level read on how the players are fighting. */
 export class MatchModel {
   frequentVectors = new Map<string, number>();
+  /** Directions the player has been *observed* moving in, bucketed into 8 sectors. */
+  private playerVectors = new Map<number, number>();
+  private playerSamples = 0;
+  /** Map sectors the player has been observed in. */
+  private playerPressure = new Map<number, number>();
 
   recordVector(fromX: number, fromZ: number, toX: number, toZ: number): void {
     const angle = Math.round((Math.atan2(toX - fromX, -(toZ - fromZ)) * 180) / Math.PI / 45) * 45;
@@ -234,4 +239,94 @@ export class MatchModel {
     for (const count of this.frequentVectors.values()) best = Math.max(best, count);
     return best;
   }
+
+  /**
+   * Record the player moving. Only ever called from a perception event: the
+   * collective model learns from what bots actually saw, never from a
+   * omniscient read of the player's position.
+   */
+  recordPlayerMovement(dx: number, dz: number): void {
+    if (Math.hypot(dx, dz) < 0.2) return;
+    const sector = sectorOf(Math.atan2(dx, -dz));
+    this.playerVectors.set(sector, (this.playerVectors.get(sector) ?? 0) + 1);
+    this.playerSamples += 1;
+  }
+
+  /** Record where the player was observed on the map. */
+  recordPlayerPressure(x: number, z: number): void {
+    const sector = sectorOf(Math.atan2(x, -z));
+    this.playerPressure.set(sector, (this.playerPressure.get(sector) ?? 0) + 1);
+  }
+
+  /** Number of movement observations the collective model holds. */
+  get samples(): number {
+    return this.playerSamples;
+  }
+
+  /**
+   * The compass direction the player most often runs, in radians, measured
+   * from north (-Z) clockwise — the same convention as entity yaw.
+   */
+  dominantPlayerVector(): number | null {
+    if (this.playerSamples < MIN_LANE_SAMPLES) return null;
+    let best: number | null = null;
+    let bestCount = 0;
+    for (const [sector, count] of this.playerVectors) {
+      if (count > bestCount) {
+        bestCount = count;
+        best = sector;
+      }
+    }
+    return best === null ? null : (best * Math.PI) / 4;
+  }
+
+  /** The share of observed movement that used the dominant lane. */
+  dominantVectorShare(): number {
+    if (this.playerSamples === 0) return 0;
+    let best = 0;
+    for (const count of this.playerVectors.values()) best = Math.max(best, count);
+    return best / this.playerSamples;
+  }
+
+  /** The map sector the player has most often been observed in. */
+  dominantPressureSector(): number | null {
+    let best: number | null = null;
+    let bestCount = 0;
+    for (const [sector, count] of this.playerPressure) {
+      if (count > bestCount) {
+        bestCount = count;
+        best = sector;
+      }
+    }
+    return best;
+  }
+
+  /** A human-readable summary of the learned lane, for the post-match readout. */
+  laneSummary(): { name: string; share: number; samples: number } | null {
+    const angle = this.dominantPlayerVector();
+    if (angle === null) return null;
+    return {
+      name: sectorName(Math.round(angle / (Math.PI / 4))),
+      share: this.dominantVectorShare(),
+      samples: this.playerSamples,
+    };
+  }
+}
+
+/** Observations needed before the collective model will act on a lane. */
+export const MIN_LANE_SAMPLES = 8;
+/** Share of movement that must follow one lane before bots commit to it. */
+export const MIN_LANE_SHARE = 0.35;
+
+/** Bucket a compass angle (0 = north, clockwise) into one of 8 sectors. */
+function sectorOf(angle: number): number {
+  const normalised = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  return Math.round(normalised / (Math.PI / 4)) % 8;
+}
+
+/** Compass name for a sector index (0 = north, clockwise). */
+export const SECTOR_NAMES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+
+export function sectorName(sector: number): string {
+  return SECTOR_NAMES[((sector % SECTOR_NAMES.length) + SECTOR_NAMES.length) % SECTOR_NAMES.length];
 }

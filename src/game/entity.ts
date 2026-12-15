@@ -171,8 +171,11 @@ export function applyMovement(entity: Entity, input: MoveInput, boxes: Box[], dt
 
   const cos = Math.cos(entity.yaw);
   const sin = Math.sin(entity.yaw);
-  const wishX = input.strafe * cos - input.forward * sin;
-  const wishZ = -input.strafe * sin - input.forward * cos;
+  // The camera looks along (sin yaw, -cos yaw) and its screen-right is
+  // (cos yaw, sin yaw). Movement must use that same basis, or pressing W
+  // walks away from where the player is looking.
+  const wishX = input.forward * sin + input.strafe * cos;
+  const wishZ = -input.forward * cos + input.strafe * sin;
 
   moveEntity(entity, wishX, wishZ, maxSpeed, boxes, dt);
 

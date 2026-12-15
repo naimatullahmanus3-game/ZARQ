@@ -31,26 +31,30 @@ fixed-step 60 Hz simulation, single-player vs 15 bots.
 | S3 Squad mode | Done | Bots in teams of three: shared radio contacts, point/flank roles, no friendly fire, squads dissolve in the final circle. Toggleable on the start screen |
 | S4 Storm/lightning event | Done | Storm cells: published schedule, expanding + drifting area of denial, HUD warning, minimap marker, bots evacuate |
 | S5 Clip detection | Done | Rule-based VYORA detector consuming match events (multi-kill, clutch, objective, long shot, storm runner, victory) |
+| M17 Collective model | Done | Shared `MatchModel` learns the player's push lane and pressure sector from perceived-only observations; bots flank *into* the learned lane, and the readout names it |
+| M18 Telemetry export | Done | JSON-lines event stream (`match_start`, `kill`, `zone_step`, `storm_cell`, `objective`, `match_end`), downloadable from the result screen |
 
 **Netcode, vehicles, mobile controls, cosmetics, seasons, multi-map:** out of scope,
 as specified.
 
 ## Automation
 
-Four headless tools, no browser required:
+Headless tools, no browser required:
 
 | Script | Purpose |
 | --- | --- |
 | `scripts/simtest.ts` | Runs 4 autopilot matches and prints pacing diagnostics |
 | `scripts/ttk.ts` | Measures base and effective TTK for every weapon |
 | `scripts/hitrate.ts` | Instruments bot shot accuracy for a single seeded match |
-| `scripts/acceptance.ts` | 22 automated checks against the design doc + 5 manual checks |
+| `scripts/acceptance.ts` | 27 automated checks against the design doc + 5 manual checks |
 | `scripts/inspect.ts` | Prints the final state of a single seeded match (debugging aid) |
+| `scripts/movement-check.ts` | Measures camera/strafe alignment across four cardinal yaws |
+| `scripts/inspect-model.ts` | Prints what the collective model learned about the player |
 
 `scripts/acceptance.ts` is the important one — it encodes the numeric targets from
 `03-combat.md` and `08-roadmap.md` as assertions, so a balance change that breaks
 the design intent fails loudly.
-### Current status: 22/22 automated checks pass
+### Current status: 27/27 automated checks pass
 
 ```
 PASS  Zone timeline is 20-24 min (A4)
@@ -75,11 +79,16 @@ PASS  VYORA clip detector consumes match events (05-world.md)
 PASS  Godot reads the same balance data as the web prototype (07-technical.md)
 PASS  Kestrel map resolves with a single winner (second combat profile)
 PASS  Kestrel opening minute is not a bloodbath (drop-phase gate)
+PASS  Forward movement matches the camera (no mirrored controls)
+PASS  Collective model learns the player's lane from observed play only
+PASS  Learned lane share is plausible (not a single-sample artefact)
+PASS  Collective model pressure map has a dominant sector
+PASS  Telemetry is well-formed JSONL with the expected event types
 ```
 
 ## What the harness caught (these were real bugs, not tuning)
 
-Eight defects were found by automation that a visual playtest would have taken
+Ten defects were found by automation that a visual playtest would have taken
 much longer to surface — and several were invisible without numbers.
 
 ### 1. The minimap was a wallhack
@@ -128,6 +137,23 @@ the start of a match dropped opening-minute deaths to **0–2**.
 ### 8. Combat ran during the drop phase
 Bots opened fire while the player was still choosing a drop point. Fixed with a
 `combatEnabled` flag on the bot context.
+
+### 9. The controls were mirrored, and the mouse was inverted
+Forward movement used a basis rotated 90° from the camera's aim convention, so
+at yaw = ±π/2 the player walked exactly opposite to where they were looking
+(alignment −1.00), and mouse-look turned the view left when the mouse moved
+right. Both are invisible to a bot-driven harness — every bot was correct and
+only the human was wrong. Fixed, and `acceptance.ts` now asserts worst-case
+alignment > 0.95 across four cardinal yaws.
+
+### 10. Bot contacts were stamped in seconds and read in milliseconds
+`BotBrain.perceive` stored `seenAt` from the match clock in seconds, while the
+stale-contact check in `bots.ts` and the collective model's perception gate
+compared against `clock * 1000`. Every contact therefore looked stale the
+instant it was made, and the collective model learned nothing from a full
+match — 0 samples. Fixed by storing contact times in milliseconds like the
+squad radio and the match clock; the same match now yields 22 samples and a
+86% lane.
 
 ## Measured numbers
 
@@ -202,7 +228,7 @@ measured on its own terms.
 
 | Metric | Value | Source |
 | --- | --- | --- |
-| Automated checks | **22/22 pass** (was 12/12) | `acceptance.ts` |
+| Automated checks | **27/27 pass** (was 22/22) | `acceptance.ts` |
 | Free-for-all match length (avg, 8 seeds) | 17.8 min (11.1–19.9) | `acceptance.ts` |
 | Squad-mode match length | 17.7 min, single winner | `acceptance.ts` |
 | Squadmate deaths | 0 | `acceptance.ts` |
@@ -241,6 +267,37 @@ than implied to be tested.
 Measured: Kestrel resolves in 19.9 min with a single winner and 0 opening-minute
 deaths, despite being denser than Quartermaster.
 
+## Increment 4 — collective model, telemetry, control fixes
+
+| Area | What it is |
+| --- | --- |
+| **Collective model consumed** | The shared `MatchModel` now learns the player's dominant push lane and the map sector they hold pressure in, and bots act on the lane: when flanking the player, a bot stands *in* the learned lane instead of using its generic side-flank angle |
+| **Fairness-safe learning** | Samples are recorded **only while some bot holds a live perception of the player**. The model never reads the player's position omnisciently, so acting on it grants no information a bot did not earn |
+| **Legible readout** | The post-match Combat Analysis names the lane and the share: *"You push north-east 86% of the time (22 sightings) — bots moved into that lane to cut you off."* |
+| **Telemetry export** | `src/game/telemetry.ts` emits a JSON-lines event stream (`match_start`, `kill`, `zone_step`, `storm_cell`, `objective`, `match_end`), downloadable from the result screen as `.jsonl` |
+| **Control fixes** | Forward movement matched the camera instead of mirroring it, and mouse-look was horizontally inverted — both found by a dedicated alignment check |
+
+### Two control-scheme bugs, and a timestamp bug that hid them
+
+The prototype's movement was mirrored relative to the camera: at yaw = ±π/2 the
+player walked exactly opposite to where they were looking (alignment −1.00).
+`applyMovement` used a different basis than the aim convention
+(`(sin yaw, −cos yaw)` with screen-right `(cos yaw, sin yaw)`). Fixed to
+`wishX = forward·sin + strafe·cos; wishZ = −forward·cos + strafe·sin`. Mouse-look
+was also inverted (`yaw -= dx`) and is now `yaw += dx`.
+
+Neither bug is visible to a bot-driven harness — every bot was correct, only the
+human was wrong — so both now have a **regression check** in `acceptance.ts`
+(worst alignment across four cardinal yaws must exceed 0.95).
+
+A third bug surfaced while wiring the collective model: **bot contact timestamps
+were stored in seconds but compared against millisecond clocks** (`bots.ts` stale
+check and the new perception gate). Every contact therefore looked stale the
+instant it was made, and the collective model learned nothing from a full
+match — 0 samples. Fixed by storing contact times in milliseconds like the squad
+radio and the match clock. After the fix the same match yields **22 samples and
+a 86% north-east lane**.
+
 ## Known gaps (deliberate, documented)
 
 | Gap | Why it matters | Fix in |
@@ -249,7 +306,7 @@ deaths, despite being denser than Quartermaster.
 | Storm cells are circles | No terrain interaction — a cell covers a building | Godot build |
 | Clip detection is rule-based | It finds the moment, it does not cut the video | VYORA service |
 | Steering, not navmesh | Bots wedge occasionally | Godot build |
-| Adaptive model is per-bot | No collective learning yet | Godot Phase 5 |
+| Adaptive model is per-bot plus one shared lane | The collective layer learns a push lane, not rotation timing or target priors | Godot Phase 5 |
 | No audio | Hearing is radius-based, not occlusion-based | Godot build |
 | Two greybox maps, no art pass | Combat profiles are proven; look and feel are not | Godot Phase 5 |
 | Godot slice is unverified | No Godot toolchain in the development sandbox | First Godot run |
