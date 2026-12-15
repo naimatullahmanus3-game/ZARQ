@@ -1,4 +1,4 @@
-export type Material = "metal" | "concrete" | "wood" | "terrain" | "foliage";
+export type Material = "metal" | "concrete" | "wood" | "terrain" | "foliage" | "barrier";
 
 export interface Box {
   minX: number;
@@ -8,6 +8,8 @@ export interface Box {
   minZ: number;
   maxZ: number;
   material: Material;
+  /** Set when this box is a deployable barrier, so shots can damage it. */
+  barrierId?: number;
 }
 
 export interface CoverPoint {
@@ -71,6 +73,21 @@ export interface LootItem {
 
 export type EntityKind = "player" | "bot";
 
+/** Operator ids from the shared balance file. */
+export type OperatorId = "vanguard" | "phantom" | "medic" | "runner";
+
+export type AbilityId = "barrier" | "scan" | "traumakit" | "adrenaline";
+
+export interface OperatorDef {
+  id: OperatorId;
+  name: string;
+  role: string;
+  ability: AbilityId;
+  cooldown: number;
+  duration: number;
+  summary: string;
+}
+
 export interface Health {
   hp: number;
   maxHp: number;
@@ -115,4 +132,36 @@ export interface Entity {
   placement: number;
   /** Distance travelled this tick, used for footstep audio events. */
   speed: number;
+  /** Which operator this entity fights as. */
+  operator: OperatorId;
+  /** Seconds until the operator's active ability can be used again. */
+  abilityCooldown: number;
+  /** Match time when the current ability effect expires. */
+  effectUntil: number;
+  /** Multiplier on movement speed while an effect is active. */
+  speedMultiplier: number;
+  /** Multiplier on reload time while an effect is active. */
+  reloadMultiplier: number;
+}
+
+/**
+ * A deployable hardlight wall. It blocks bullets and line of sight for a
+ * limited time, and can be shot down — the counter-play to a bot that has
+ * learned your push lane.
+ */
+export interface Barrier {
+  id: number;
+  x: number;
+  z: number;
+  /** Facing of the wall's long axis, in radians. */
+  yaw: number;
+  width: number;
+  height: number;
+  thickness: number;
+  hp: number;
+  maxHp: number;
+  /** Match time the barrier expires. */
+  expiresAt: number;
+  /** Entity that deployed it. */
+  ownerId: number;
 }

@@ -321,12 +321,12 @@ export function raycastWorld(
   dz: number,
   maxDist: number,
   boxes: Box[],
-): { distance: number; material: Material } | null {
-  let best: { distance: number; material: Material } | null = null;
+): { distance: number; material: Material; barrierId?: number } | null {
+  let best: { distance: number; material: Material; barrierId?: number } | null = null;
   for (const b of boxes) {
     const hit = segmentHitsBox(ox, oy, oz, dx, dy, dz, maxDist, b);
     if (hit !== null && (best === null || hit < best.distance)) {
-      best = { distance: hit, material: b.material };
+      best = { distance: hit, material: b.material, barrierId: b.barrierId };
     }
   }
   return best;

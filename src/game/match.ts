@@ -1,6 +1,15 @@
 import { MAP_HALF, RNG, angleDelta, clamp, dist2D, dist3D, formatClock } from "./core";
 import { MATCH_CONFIG, LOOT_COUNT, SQUAD_CONFIG } from "./balance";
 import { MatchModel, PERCEPTION, type SoundEvent } from "./ai";
+import {
+  damageBarrier,
+  operatorFor,
+  updateAbility,
+  useAbility,
+  type AbilityOutcome,
+  type AbilityWorld,
+} from "./ability";
+import { barrierBox } from "./abilities";
 import { BotController } from "./bots";
 import { applyDamage, createWeaponState, spawnLoot } from "./combat";
 import { ClipDetector, type Clip } from "./clips";
@@ -16,7 +25,7 @@ import {
   type MoveInput,
 } from "./entity";
 import { buildGreybox, type Greybox, type MapVariant } from "./map";
-import type { Entity, LootItem, WeaponDef, WeaponState } from "./types";
+import type { Barrier, Box, Entity, LootItem, OperatorId, WeaponDef, WeaponState } from "./types";
 import { Squad } from "./squad";
 import { Storm } from "./storm";
 import { Telemetry } from "./telemetry";
@@ -97,6 +106,8 @@ export interface MatchOptions {
   squads?: boolean;
   /** Which greybox map to play. */
   map?: MapVariant;
+  /** Which operator the player fights as. */
+  operator?: OperatorId;
 }
 
 export class Match {
@@ -112,6 +123,16 @@ export class Match {
   readonly storm: Storm;
   readonly squads: Squad[] = [];
   readonly clipDetector = new ClipDetector();
+  /**
+   * The live world geometry: static greybox plus any deployable barriers.
+   * Bots receive this array by reference, so a wall that goes up mid-fight is
+   * immediately visible to every line-of-sight and bullet test.
+   */
+  readonly boxes: Box[];
+  /** Deployable hardlight walls. */
+  readonly barriers: Barrier[] = [];
+  /** Enemies revealed by a scan, with the time the reveal expires. */
+  readonly reveals = new Map<number, { x: number; z: number; until: number }>();
   /** Structured match event stream (JSONL) for telemetry and balance analysis. */
   readonly telemetry = new Telemetry();
   /** VYORA highlights produced by this match. */
@@ -178,6 +199,9 @@ export class Match {
     this.autoPilot = options.autoPilot ?? false;
     this.rng = new RNG(seed);
     this.greybox = buildGreybox(seed, options.map ?? "quartermaster");
+    // The live box list is a copy of the static greybox: barriers are added to
+    // and removed from it as they are deployed and destroyed.
+    this.boxes = this.greybox.boxes.map((b) => ({ ...b }));
     this.zone = new Zone(seed);
     this.forecast = buildForecast(seed, 26);
 

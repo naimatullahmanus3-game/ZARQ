@@ -11,7 +11,7 @@ import {
 } from "./core";
 import { hasLineOfSight, raycastWorld, type Greybox } from "./map";
 import { WEAPONS } from "./content";
-import type { Box, Entity, Health, WeaponState } from "./types";
+import type { Box, Entity, Health, OperatorId, WeaponState } from "./types";
 
 export const GRAVITY = -18;
 export const WALK_SPEED = 4.4;
@@ -28,7 +28,14 @@ export interface MoveInput {
   crouch: boolean;
 }
 
-export function createEntity(id: number, kind: Entity["kind"], name: string, x: number, z: number): Entity {
+export function createEntity(
+  id: number,
+  kind: Entity["kind"],
+  name: string,
+  x: number,
+  z: number,
+  operator: OperatorId = "vanguard",
+): Entity {
   const health: Health = {
     hp: 100,
     maxHp: 100,
@@ -60,6 +67,11 @@ export function createEntity(id: number, kind: Entity["kind"], name: string, x: 
     kills: 0,
     placement: 0,
     speed: 0,
+    operator,
+    abilityCooldown: 0,
+    effectUntil: 0,
+    speedMultiplier: 1,
+    reloadMultiplier: 1,
   };
 }
 
@@ -133,11 +145,13 @@ export function moveEntity(
 ): void {
   const height = entity.crouching ? CROUCH_HEIGHT : PLAYER_HEIGHT;
   const wishLen = Math.hypot(wishX, wishZ);
+  // Operator effects (adrenaline) scale the top speed, not the input.
+  const speedCap = maxSpeed * entity.speedMultiplier;
   let vx = 0;
   let vz = 0;
   if (wishLen > 1e-5) {
-    vx = (wishX / wishLen) * maxSpeed * Math.min(1, wishLen);
-    vz = (wishZ / wishLen) * maxSpeed * Math.min(1, wishLen);
+    vx = (wishX / wishLen) * speedCap * Math.min(1, wishLen);
+    vz = (wishZ / wishLen) * speedCap * Math.min(1, wishLen);
   }
 
   entity.vx = damp(entity.vx, vx, 42 * 0.06, dt);
@@ -221,6 +235,8 @@ export interface HitResult {
   headshot: boolean;
   target: Entity | null;
   material: string | null;
+  /** Set when the shot was stopped by a deployable barrier. */
+  barrierId?: number;
 }
 
 export function raycastEntities(

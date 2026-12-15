@@ -1,5 +1,5 @@
 import raw from "../../shared/balance.json";
-import type { WeaponDef } from "./types";
+import type { OperatorDef, WeaponDef } from "./types";
 
 /**
  * Balance lives in one JSON file so the web prototype and the Godot build
@@ -11,6 +11,21 @@ import type { WeaponDef } from "./types";
 interface BalanceFile {
   version: number;
   map: { size: number; lootCount: number };
+  operators: OperatorDef[];
+  ability: {
+    barrier: {
+      width: number;
+      height: number;
+      thickness: number;
+      hp: number;
+      ttl: number;
+      offset: number;
+      damageMultiplier: number;
+    };
+    scan: { radius: number };
+    traumakit: { heal: number; armour: number };
+    adrenaline: { speedMultiplier: number; reloadMultiplier: number };
+  };
   match: {
     botCount: number;
     matchSeconds: number;
@@ -42,6 +57,9 @@ export const BALANCE_VERSION = data.version;
 
 export const MAP_SIZE = data.map.size;
 export const LOOT_COUNT = data.map.lootCount;
+
+export const OPERATORS = data.operators;
+export const ABILITY = data.ability;
 
 export const MATCH_CONFIG = data.match;
 export const ZONE_STEPS = data.zone.steps;

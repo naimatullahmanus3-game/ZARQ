@@ -1,9 +1,61 @@
 {
-  "version": 2,
+  "version": 3,
   "note": "Single source of truth for balance. The web prototype and the Godot build read the same numbers.",
   "map": {
     "size": 1600,
     "lootCount": 420
+  },
+  "operators": [
+    {
+      "id": "vanguard",
+      "name": "Vanguard",
+      "role": "Breacher",
+      "ability": "barrier",
+      "cooldown": 26,
+      "duration": 22,
+      "summary": "Deploys a hardlight wall that stops bullets and sightlines."
+    },
+    {
+      "id": "phantom",
+      "name": "Phantom",
+      "role": "Infiltrator",
+      "ability": "scan",
+      "cooldown": 34,
+      "duration": 9,
+      "summary": "Pulses a scan that marks every enemy in radius, through walls."
+    },
+    {
+      "id": "medic",
+      "name": "Field Medic",
+      "role": "Support",
+      "ability": "traumakit",
+      "cooldown": 45,
+      "duration": 0,
+      "summary": "Applies a trauma kit: restores health and armour immediately."
+    },
+    {
+      "id": "runner",
+      "name": "Runner",
+      "role": "Flanker",
+      "ability": "adrenaline",
+      "cooldown": 38,
+      "duration": 7,
+      "summary": "Adrenaline surge: faster movement and faster reloads for a short window."
+    }
+  ],
+  "ability": {
+    "barrier": {
+      "width": 3.2,
+      "height": 2.2,
+      "thickness": 0.3,
+      "hp": 200,
+      "ttl": 25,
+      "offset": 2.4,
+      "damageMultiplier": 4
+    },
+    "scan": { "radius": 90 },
+    "traumakit": { "heal": 60, "armour": 30 },
+    "adrenaline": { "speedMultiplier": 1.35, "reloadMultiplier": 0.65 }
   },
   "match": {
     "botCount": 15,
